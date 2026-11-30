@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ParallelLeaf · 双语书房</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="book.js"></script>
+  <script defer src="downloads.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header class="rail">
+    <a class="brand" href="#new"><i aria-hidden="true"></i>ParallelLeaf</a>
+    <nav aria-label="工作台导航" id="nav" hidden>
+      <a href="#new"><i class="nav-icon add" aria-hidden="true"></i>新建任务</a>
+      <a href="#history"><i class="nav-icon shelves" aria-hidden="true"></i>我的翻译</a>
+      <a href="#settings"><span class="gear" aria-hidden="true">⚙</span>设置</a>
+    </nav>
+    <details class="account-panel" hidden>
+      <summary><span class="avatar" aria-hidden="true"></span><span id="device"></span></summary>
+      <div class="account-actions">
+        <button id="switch-device">模拟换设备登录</button>
+        <button id="logout">退出</button>
+      </div>
+    </details>
+  </header>
+  <main id="app"></main>
+</body>
+</html>
