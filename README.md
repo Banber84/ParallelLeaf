@@ -8,6 +8,7 @@ ParallelLeaf 是一个面向语言学习者的双语电子书生成工具，也�
 | --- | --- |
 | [交互原型与演示流程](docs/prototype/README.md) | 可直接在浏览器打开的响应式原型、示例成品和异常场景 |
 | [产品需求文档（PRD）](docs/PRD.md) | 课设验收范围、用户流程、功能需求和验收用例 |
+| [架构详细设计](docs/ARCHITECTURE.md) | 时序图、任务状态图、ER 图、数据字典和 API 契约 |
 | [课程题目与原始要求](docs/DESCRIPTION.md) | 课程题目和早期方案，部分内容可能已过时。当前产品需求与验收范围以 PRD 为准。 |
 | [技术规范](docs/TECHNICAL_STANDARDS.md) | 目录与命名、前后端开发、数据库设计、测试检查和运行配置约定 |
 | [文档与注释编写规范](docs/WRITING-GUIDE.md) | Markdown 结构、中英文排版、用户提示、Python 注释和文档字符串 |
