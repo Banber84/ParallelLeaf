@@ -1,0 +1,63 @@
+#!/usr/bin/env python
+# -*- coding:utf-8 -*-
+
+# @contributor banber
+
+"""注册、登录与退出的业务逻辑。"""
+
+from datetime import datetime, timedelta, timezone
+
+from fastapi import Response
+
+from api.config import Settings
+from api.errors import ApiError, ErrorCode
+from api.repositories.interfaces import Repositories
+from api.schemas.auth import LoginRequest, RegisterRequest, UserResponse
+from api.security import (
+    clear_session_cookie,
+    generate_session_token,
+    hash_password,
+    hash_session_token,
+    set_session_cookie,
+    verify_password,
+)
+from api.validation import validate_password, validate_username
+
+
+def register(payload: RegisterRequest, repos: Repositories) -> UserResponse:
+    """注册账号并返回用户信息，规则校验在写入前执行。"""
+    validate_username(payload.username)
+    validate_password(payload.password)
+    user = repos.users.create(payload.username, hash_password(payload.password))
+    return UserResponse(user_id=str(user.id), username=user.username)
+
+
+def login(
+    payload: LoginRequest,
+    repos: Repositories,
+    response: Response,
+    settings: Settings,
+) -> UserResponse:
+    """校验凭据并创建会话，成功后在响应中设置会话 Cookie。"""
+    user = repos.users.get_by_username(payload.username)
+    if user is None or not verify_password(payload.password, user.password_hash):
+        raise ApiError(401, ErrorCode.INVALID_CREDENTIALS, "用户名或密码错误。")
+    token = generate_session_token()
+    expires_at = datetime.now(timezone.utc) + timedelta(
+        seconds=settings.cookie_max_age_seconds
+    )
+    repos.sessions.create(hash_session_token(token), user.id, expires_at)
+    set_session_cookie(response, token, settings)
+    return UserResponse(user_id=str(user.id), username=user.username)
+
+
+def logout(
+    token: str | None,
+    repos: Repositories,
+    response: Response,
+    settings: Settings,
+) -> None:
+    """撤销当前会话并清除 Cookie，未携带 Cookie 时保持幂等。"""
+    if token is not None:
+        repos.sessions.revoke(hash_session_token(token))
+    clear_session_cookie(response, settings)
