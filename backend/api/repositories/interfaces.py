@@ -83,9 +83,11 @@ class UploadRepository(Protocol):
 class JobRepository(Protocol):
     """任务持久化接口。"""
 
-    def create(self, job: JobRecord) -> None: ...
-
-    def get_by_upload(self, upload_id: str, user_id: int) -> JobRecord | None: ...
+    def create_once(
+        self, candidate: JobRecord, expires_at: datetime
+    ) -> tuple[JobRecord, bool]:
+        """原子地返回原任务，或为仍有效的上传创建任务。"""
+        ...
 
     def get(self, job_id: str, user_id: int) -> JobRecord | None: ...
 

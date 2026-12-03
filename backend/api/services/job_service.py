@@ -57,18 +57,11 @@ def create_job(
         )
 
     upload = repos.uploads.get(payload.upload_id, user.id)
-    if upload is None or upload.expires_at <= _now():
+    if upload is None:
         raise ApiError(
             404,
             ErrorCode.UPLOAD_NOT_FOUND,
             "上传不可用或已过期，请重新选择文件。",
-        )
-
-    existing = repos.jobs.get_by_upload(upload.id, user.id)
-    if existing is not None:
-        return (
-            JobCreateResponse(job_id=existing.id, status=JobStatus(existing.status)),
-            200,
         )
 
     job = JobRecord(
@@ -87,8 +80,9 @@ def create_job(
         created_at=_now(),
         updated_at=_now(),
     )
-    repos.jobs.create(job)
-    return JobCreateResponse(job_id=job.id, status=JobStatus.PENDING), 202
+    accepted, created = repos.jobs.create_once(job, upload.expires_at)
+    result = JobCreateResponse(job_id=accepted.id, status=JobStatus(accepted.status))
+    return result, 202 if created else 200
 
 
 def list_jobs(

@@ -3,14 +3,18 @@
 
 # @contributor banber
 
-"""会话令牌与密码哈希的占位实现。"""
+"""会话令牌与密码哈希。"""
 
 import hashlib
 import secrets
 
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerificationError
 from fastapi import Response
 
 from api.config import Settings
+
+_PASSWORD_HASHER = PasswordHasher()
 
 
 def generate_session_token() -> str:
@@ -24,17 +28,16 @@ def hash_session_token(token: str) -> bytes:
 
 
 def hash_password(password: str) -> str:
-    """生成密码哈希的占位实现。
-
-    TODO: 替换为 Argon2id（argon2-cffi）。当前仅用 SHA-256 支撑契约骨架演示，
-    不能用于生产环境。
-    """
-    return "sha256$" + hashlib.sha256(password.encode("utf-8")).hexdigest()
+    """使用独立随机盐生成 Argon2id 密码哈希。"""
+    return _PASSWORD_HASHER.hash(password)
 
 
 def verify_password(password: str, password_hash: str) -> bool:
-    """校验密码是否与存储的哈希一致。"""
-    return hash_password(password) == password_hash
+    """验证用户输入的原始密码。"""
+    try:
+        return _PASSWORD_HASHER.verify(password_hash, password)
+    except (VerificationError, InvalidHashError):
+        return False
 
 
 def set_session_cookie(response: Response, token: str, settings: Settings) -> None:

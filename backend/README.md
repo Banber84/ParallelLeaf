@@ -1,0 +1,30 @@
+# ParallelLeaf 后端
+
+当前 FastAPI 服务支持注册、会话、文件预检、创建任务和查询历史。账号、会话与任务保存在单进程内存中，重启服务会清空记录。已通过预检的原书保存在磁盘上。Worker 和 MySQL 尚待接入，任务会停留在排队状态。
+
+## 本地启动
+
+安装 Python 3.12 和 uv，在仓库根目录执行以下命令。已有本地配置时保留现有的 `.env`。
+
+```bash
+cd backend
+uv sync --locked
+cp -n .env.example .env
+uv run uvicorn api.main:app --host 127.0.0.1 --port 8000
+```
+
+打开 [API 调试页面](http://127.0.0.1:8000/docs)。先注册并登录，再上传原书，将返回的 `upload_id` 提交到 `POST /api/v1/jobs`。首次受理返回 `202`，重复提交返回 `200` 和原任务 ID。
+
+## 运行配置
+
+[配置示例](.env.example)列出本地默认值。浏览器写请求的 `Origin` 必须与 `ALLOWED_ORIGIN` 完全一致，反向代理部署时填写浏览器访问的来源（协议、主机和可选端口）。省略该配置时按请求 URL 匹配。HTTPS 部署时设置 `COOKIE_SECURE=true`。
+
+`STORAGE_ROOT` 相对于服务工作目录，也可填写私有卷的绝对路径。API 进程需要写权限，部署时将此目录放在静态资源目录之外。通过预检的原书保存在 `uploads/<用户 ID>/<上传 ID>.<格式>` 下。未使用的上传默认在 24 小时后失效，当前版本未自动清理到期原书。
+
+单个文件的默认上限为 20 MiB，EPUB 展开预算为 64 MiB。单进程最多同时执行 4 次内容预检，包括等待在内默认限时 15 秒，超出预检时间或展开预算会返回 `503 FILE_CHECK_TIMEOUT`。
+
+## 回归验证
+
+在 `backend/` 下运行 `uv run python -m unittest discover -s tests -v`。测试使用临时目录保存原书，接口契约见[架构详细设计](../docs/ARCHITECTURE.md)。
+
+在 Python 3.12 下实测，12 个请求并发确认同一上传时，1 个返回 `202`，11 个返回 `200`，任务 ID 相同。带 BOM 的 TXT、首张空白页后有文字的 PDF 和样书 EPUB 均成功保存，保存后的字节与输入一致。非法 UTF-8、缺失阅读顺序文件的 EPUB、无文字或需要密码的 PDF 均在上传阶段返回 `422`。超出展开预算、预检超时和模拟登记失败后，临时目录中均没有残留原书。

@@ -224,3 +224,6 @@ __marimo__/
 
 # Mac
 .DS_Store
+
+# 本地后端的私有原书存储目录。
+/backend/runtime/

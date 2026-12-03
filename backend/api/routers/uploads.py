@@ -24,5 +24,5 @@ async def create_upload(
 ) -> UploadResponse:
     """上传原书并预检，检查通过后返回 upload_id。"""
     return await upload_service.create_upload(
-        file, user, repos, get_settings().max_upload_bytes
+        file, user, repos, get_settings()
     )

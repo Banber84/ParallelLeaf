@@ -12,7 +12,16 @@ dependencies = [
     "uvicorn",
     "pydantic-settings",
     "python-multipart",
+    "argon2-cffi>=25.1.0",
+    "pypdf[crypto]>=7.2.0",
+    "defusedxml>=0.7.1",
+    "anyio>=4.16.0",
 ]
 
 [tool.uv]
 package = false
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+]

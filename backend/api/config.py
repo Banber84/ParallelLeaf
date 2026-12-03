@@ -6,7 +6,9 @@
 """应用运行配置，统一从环境变量读取。"""
 
 from functools import lru_cache
+from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -26,11 +28,15 @@ class Settings(BaseSettings):
     cookie_domain: str | None = None
     cookie_path: str = "/"
     cookie_max_age_seconds: int = 60 * 60 * 24 * 30  # 30 天。
-    # 单文件上传大小上限，单位字节。上限待确认，暂定 20 MB。
-    max_upload_bytes: int = 20 * 1024 * 1024
-    # 部署站点 Origin，写请求校验同源时使用。骨架阶段仅保留配置项。
+    # 单文件上传大小上限，单位字节。上限待确认，暂定 20 MiB。
+    max_upload_bytes: int = Field(default=20 * 1024 * 1024, gt=0)
+    storage_root: Path = Path("runtime")
+    upload_ttl_seconds: int = Field(default=86400, gt=0)
+    check_timeout_seconds: int = Field(default=15, gt=0)
+    max_epub_expanded_bytes: int = Field(default=64 * 1024 * 1024, gt=0)
+    # 反向代理部署时填写浏览器可见的站点来源。
     allowed_origin: str | None = None
-    # 列表与预览分页默认值。
+    # 兼容早期本地配置，分页接口使用架构约定的固定范围。
     default_page_size: int = 20
     max_page_size: int = 100
 

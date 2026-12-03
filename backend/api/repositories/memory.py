@@ -13,17 +13,14 @@ import base64
 import json
 from datetime import datetime, timezone
 from threading import Lock
+from uuid import UUID
 
 from api.errors import ApiError, ErrorCode
 from api.repositories.interfaces import (
     JobRecord,
-    JobRepository,
     Repositories,
-    SessionRepository,
     UploadRecord,
-    UploadRepository,
     UserRecord,
-    UserRepository,
 )
 
 
@@ -35,9 +32,18 @@ def _make_cursor(created_at: datetime, job_id: str) -> str:
 
 def _parse_cursor(cursor: str) -> tuple[datetime, str]:
     """解码游标，返回上一页末项的创建时间与任务 ID。"""
-    payload = base64.urlsafe_b64decode(cursor.encode("ascii")).decode("utf-8")
-    data = json.loads(payload)
-    return datetime.fromisoformat(data["c"]), data["id"]
+    try:
+        if len(cursor) > 512:
+            raise ValueError
+        payload = base64.b64decode(cursor, altchars=b"-_", validate=True)
+        data = json.loads(payload)
+        created_at = datetime.fromisoformat(data["c"])
+        job_id = data["id"]
+        if created_at.tzinfo is None or not isinstance(job_id, str):
+            raise ValueError
+        return created_at, str(UUID(job_id))
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ApiError(422, ErrorCode.INVALID_REQUEST, "历史分页参数无效。") from exc
 
 
 def _now() -> datetime:
@@ -128,17 +134,25 @@ class MemoryJobRepository:
 
     def __init__(self) -> None:
         self._jobs: dict[str, JobRecord] = {}
+        self._by_upload: dict[tuple[int, str], JobRecord] = {}
         self._lock = Lock()
 
-    def create(self, job: JobRecord) -> None:
+    def create_once(
+        self, candidate: JobRecord, expires_at: datetime
+    ) -> tuple[JobRecord, bool]:
+        """同一账号和上传只建立一条任务，过期仅限制首次受理。"""
+        key = (candidate.user_id, candidate.upload_id)
         with self._lock:
-            self._jobs[job.id] = job
-
-    def get_by_upload(self, upload_id: str, user_id: int) -> JobRecord | None:
-        for job in self._jobs.values():
-            if job.upload_id == upload_id and job.user_id == user_id:
-                return job
-        return None
+            existing = self._by_upload.get(key)
+            if existing is not None:
+                return existing, False
+            if expires_at <= _now():
+                raise ApiError(
+                    404, ErrorCode.UPLOAD_NOT_FOUND, "上传已过期，请重新选择文件。"
+                )
+            self._jobs[candidate.id] = candidate
+            self._by_upload[key] = candidate
+            return candidate, True
 
     def get(self, job_id: str, user_id: int) -> JobRecord | None:
         job = self._jobs.get(job_id)
@@ -149,7 +163,8 @@ class MemoryJobRepository:
     def list(
         self, user_id: int, cursor: str | None, limit: int
     ) -> tuple[list[JobRecord], str | None]:
-        jobs = [job for job in self._jobs.values() if job.user_id == user_id]
+        with self._lock:
+            jobs = [job for job in self._jobs.values() if job.user_id == user_id]
         jobs.sort(key=lambda job: (job.created_at, job.id), reverse=True)
 
         start = 0
