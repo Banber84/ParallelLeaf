@@ -1,3 +1,6 @@
+#!/usr/bin/env python
+# -*- coding:utf-8 -*-
+
 # @contributor Banber84
 
 """通过 ASGI 接口验证任务幂等、账号隔离和上传预检。"""

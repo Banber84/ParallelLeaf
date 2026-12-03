@@ -5,6 +5,7 @@
 
 """运行后端 unittest 用例，在终端和 Markdown 文件中输出同一份测试报告。"""
 
+import argparse
 import io
 import platform
 import sys
@@ -46,7 +47,9 @@ def _cell(value):
     return str(value).replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ")
 
 
-def run_report(suite: unittest.TestSuite, path: Path) -> int:
+def run_report(
+    suite: unittest.TestSuite, path: Path, title: str = "后端接口回归测试报告"
+) -> int:
     """运行一次测试并发布报告。测试失败或没有发现用例时返回非零退出码。"""
     log = io.StringIO()
     started = datetime.now().astimezone()
@@ -61,7 +64,7 @@ def run_report(suite: unittest.TestSuite, path: Path) -> int:
     if not result.testsRun and result.wasSuccessful():
         outcome = "未发现用例"
     lines = [
-        "# 后端接口回归测试报告",
+        f"# {title}",
         "",
         f"运行时间 {started:%Y-%m-%d %H:%M:%S %z}，Python {platform.python_version()}。",
         "",
@@ -70,8 +73,8 @@ def run_report(suite: unittest.TestSuite, path: Path) -> int:
             f"跳过 {len(result.skipped)} 项，耗时 {elapsed:.2f} 秒。"
         ),
     ]
-    for title, checks in result.groups:
-        lines.extend(["", f"## {title}", ""])
+    for group_title, checks in result.groups:
+        lines.extend(["", f"## {group_title}", ""])
         rows = [
             [
                 scene,
@@ -113,5 +116,17 @@ def run_report(suite: unittest.TestSuite, path: Path) -> int:
 
 
 if __name__ == "__main__":
-    tests = unittest.defaultTestLoader.discover(str(BACKEND_DIR / "tests"))
+    parser = argparse.ArgumentParser(description="生成后端回归测试报告")
+    parser.add_argument(
+        "--worker", action="store_true", help="生成独立 Worker 的回归报告"
+    )
+    args = parser.parse_args()
+    pattern = "test_worker*.py" if args.worker else "test_api*.py"
+    tests = unittest.defaultTestLoader.discover(
+        str(BACKEND_DIR / "tests"), pattern=pattern
+    )
+    if args.worker:
+        sys.exit(
+            run_report(tests, REPORT_PATH.with_name("worker.md"), "Worker 回归测试报告")
+        )
     sys.exit(run_report(tests, REPORT_PATH))
