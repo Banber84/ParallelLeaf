@@ -227,3 +227,6 @@ __marimo__/
 
 # 本地后端的私有原书存储目录。
 /backend/runtime/
+
+# 本地项目报告原材料
+_extra/

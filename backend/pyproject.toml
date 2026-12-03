@@ -24,4 +24,5 @@ package = false
 [dependency-groups]
 dev = [
     "httpx>=0.29.0",
+    "tabulate[widechars]>=0.10.0",
 ]
