@@ -8,7 +8,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     # 单文件上传大小上限，单位字节。上限待确认，暂定 20 MiB。
     max_upload_bytes: int = Field(default=20 * 1024 * 1024, gt=0)
     storage_root: Path = Path("runtime")
+    deepl_auth_key: SecretStr = SecretStr("")
     upload_ttl_seconds: int = Field(default=86400, gt=0)
     check_timeout_seconds: int = Field(default=15, gt=0)
     max_epub_expanded_bytes: int = Field(default=64 * 1024 * 1024, gt=0)

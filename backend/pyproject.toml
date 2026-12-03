@@ -17,6 +17,9 @@ dependencies = [
     "defusedxml>=0.7.1",
     "anyio>=4.16.0",
     "pymupdf>=1.26,<2",
+    "ebooklib>=0.21",
+    "deepl>=2.0.0",
+    "filelock>=4.3.2",
 ]
 
 [tool.uv]
