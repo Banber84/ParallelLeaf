@@ -62,7 +62,7 @@ def _check_pdf(path: Path) -> ErrorCode | None:
     return ErrorCode.PDF_NO_TEXT_LAYER
 
 
-def _member_path(directory: str, href: str) -> str:
+def resolve_epub_member(directory: str, href: str) -> str:
     """将包内引用解析为相对于 ZIP 根目录的成员名。"""
     url = urlsplit(href)
     path = unquote(url.path)
@@ -89,7 +89,7 @@ def _check_epub(path: Path, max_expanded_bytes: int) -> ErrorCode | None:
         rootfile = container.find(f"{_CONTAINER}rootfiles/{_CONTAINER}rootfile")
         if rootfile is None:
             return ErrorCode.INVALID_SOURCE_FILE
-        package_path = _member_path("", rootfile.attrib["full-path"])
+        package_path = resolve_epub_member("", rootfile.attrib["full-path"])
         package = fromstring(archive.read(package_path))
         if package.tag != f"{_OPF}package":
             return ErrorCode.INVALID_SOURCE_FILE
@@ -103,7 +103,7 @@ def _check_epub(path: Path, max_expanded_bytes: int) -> ErrorCode | None:
         checked = set()
         for item in spine:
             href = manifest[item.attrib["idref"]]
-            member = _member_path(posixpath.dirname(package_path), href)
+            member = resolve_epub_member(posixpath.dirname(package_path), href)
             if member in checked:
                 continue
             with archive.open(member) as chapter:
