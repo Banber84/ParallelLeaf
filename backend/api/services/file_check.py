@@ -1,3 +1,6 @@
+#!/usr/bin/env python
+# -*- coding:utf-8 -*-
+
 # @contributor Banber84
 
 """在独立进程中检查原书内容，返回可由上传接口展示的错误码。"""

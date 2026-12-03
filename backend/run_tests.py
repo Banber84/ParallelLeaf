@@ -1,3 +1,6 @@
+#!/usr/bin/env python
+# -*- coding:utf-8 -*-
+
 # @contributor Banber84
 
 """运行后端 unittest 用例，在终端和 Markdown 文件中输出同一份测试报告。"""
