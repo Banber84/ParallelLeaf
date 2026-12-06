@@ -10,14 +10,14 @@ from fastapi import Depends, Request
 from api.config import get_settings
 from api.errors import ApiError, ErrorCode
 from api.repositories.interfaces import Repositories, UserRecord
-from api.repositories.memory import build_memory_repositories
+from api.repositories.mysql import build_mysql_repositories
 from api.security import hash_session_token
 
-_repositories = build_memory_repositories()
+_repositories = build_mysql_repositories()
 
 
 def get_repositories() -> Repositories:
-    """返回进程内复用的仓库集合，后续替换为 MySQL 实现时改这里。"""
+    """返回共享的 MySQL 仓库集合，各事务使用独立连接。"""
     return _repositories
 
 

@@ -145,6 +145,11 @@ erDiagram
     JOB_CHAPTERS ||--o{ JOB_PARAGRAPHS : 包含
     TRANSLATION_JOBS ||--o{ JOB_ARTIFACTS : 生成
 
+    SCHEMA_MIGRATIONS {
+        varchar name PK
+        char checksum
+        datetime applied_at
+    }
     USERS {
         bigint id PK
         varchar username UK
@@ -182,8 +187,8 @@ erDiagram
         bigint id PK
         bigint chapter_id FK
         int paragraph_order
-        mediumtext source_text
-        mediumtext target_text
+        longtext source_text
+        longtext target_text
     }
     JOB_ARTIFACTS {
         char job_id PK, FK
@@ -205,8 +210,11 @@ erDiagram
 | `translation_jobs` 翻译任务 | `id CHAR(36)`，`user_id BIGINT UNSIGNED`，`upload_id CHAR(36)`，`book_title VARCHAR(255)` 可空，`source_lang`、`target_lang` 为 `VARCHAR(16)`。 | FastAPI 使用通过预检的上传 ID 创建，Worker 解析后可补写 `book_title`。 |
 | `translation_jobs` 状态与租约 | `status VARCHAR(10)` 默认 `pending`，`stage VARCHAR(12)`、`failure_code VARCHAR(40)`、`claim_token BINARY(16)`、`lease_expires_at` 可空，`failure_retryable BOOLEAN` 默认 `FALSE`。`created_at`、`updated_at` 记录创建及最近更新时间。 | Worker 认领、续租并记录阶段和结果。FastAPI 受理重试时重新排队。 |
 | `job_chapters` 章节 | `id BIGINT UNSIGNED`，`job_id CHAR(36)`，`chapter_order INT UNSIGNED`，`title VARCHAR(255)`。缺少章名时生成“第 N 章”。 | Worker 解析后写入。 |
-| `job_paragraphs` 双语段落 | `id BIGINT UNSIGNED`，`chapter_id BIGINT UNSIGNED`，`paragraph_order INT UNSIGNED`，`source_text MEDIUMTEXT`，`target_text MEDIUMTEXT` 可空。 | Worker 解析时写原文，翻译批次完成后写译文。 |
+| `job_paragraphs` 双语段落 | `id BIGINT UNSIGNED`，`chapter_id BIGINT UNSIGNED`，`paragraph_order INT UNSIGNED`，`source_text LONGTEXT`，`target_text LONGTEXT` 可空。 | Worker 解析时写原文，翻译批次完成后写译文。 |
 | `job_artifacts` 导出成品 | `job_id CHAR(36)`，`format VARCHAR(4)`，`storage_key VARCHAR(255)`，`size_bytes BIGINT UNSIGNED`，`created_at DATETIME(6)`。 | Worker 完成文件校验后登记，重建同一格式时更新该记录。 |
+| `schema_migrations` 迁移记录 | `name VARCHAR(128)` 主键，`checksum CHAR(64)`，`applied_at DATETIME(6)` 默认当前时间。三列均不可空。 | 迁移入口在每个编号 SQL 全部执行后登记文件名及 SHA-256，再次执行时核对摘要。 |
+
+原书允许上传 20 MiB 的 TXT。为支持超过 16 MiB 的单段，原译文字段使用 `LONGTEXT`。所有业务表与列的默认值和注释见[首版迁移](../backend/migrations/001_initial.sql)。数据库连接按 UTC 写入，创建时间默认当前时间，任务更新时间随更新自动写入。
 
 ### 约束和索引
 

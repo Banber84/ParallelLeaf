@@ -24,6 +24,40 @@ from worker.translation import batches, deepl_translator, pieces
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+def make_book_samples(chapters, directory):
+    """从同一份英文章段生成 PDF 和 EPUB 输入样本。"""
+    doc = pymupdf.open()
+    book = epub.EpubBook()
+    book.set_identifier("harbor-input")
+    book.set_title("The Harbor Notebook")
+    book.set_language("en")
+    spine = []
+    for i, chapter in enumerate(chapters):
+        page = doc.new_page()
+        page.insert_text((52, 30), "The Harbor Notebook")
+        page.insert_font(fontname="Sample", fontbuffer=pymupdf.Font("tiro").buffer)
+        page.insert_text((52, 100), chapter.title, fontname="Sample")
+        for j, paragraph in enumerate(chapter.paragraphs):
+            page.insert_text((52, 180 + j * 42), paragraph)
+        page.insert_text((52, 800), str(i + 1))
+        item = epub.EpubHtml(title=chapter.title, file_name=f"part-{3 - i}.xhtml")
+        item.content = f"<h1>{chapter.title}</h1>" + "".join(
+            f"<p>{p}</p>" for p in chapter.paragraphs
+        )
+        spine.append(item)
+    for item in reversed(spine):
+        book.add_item(item)
+    book.spine = spine
+    book.toc = spine
+    book.add_item(epub.EpubNav())
+    book.add_item(epub.EpubNcx())
+    path = directory / "harbor.epub"
+    epub.write_epub(str(path), book)
+    pdf = doc.tobytes()
+    doc.close()
+    return pdf, path.read_bytes()
+
+
 class WorkerTests(unittest.TestCase):
     """每个测试使用独立的本地任务目录。"""
 
@@ -50,38 +84,12 @@ class WorkerTests(unittest.TestCase):
 
     def test_parsers(self):
         """三种输入的章节、段落和阅读顺序"""
-        doc = pymupdf.open()
-        book = epub.EpubBook()
-        book.set_identifier("harbor-input")
-        book.set_title("The Harbor Notebook")
-        book.set_language("en")
-        spine = []
-        for i, chapter in enumerate(self.chapters):
-            page = doc.new_page()
-            page.insert_text((52, 30), "The Harbor Notebook")
-            page.insert_font(fontname="Sample", fontbuffer=pymupdf.Font("tiro").buffer)
-            page.insert_text((52, 100), chapter.title, fontname="Sample")
-            for j, paragraph in enumerate(chapter.paragraphs):
-                page.insert_text((52, 180 + j * 42), paragraph)
-            page.insert_text((52, 800), str(i + 1))
-            item = epub.EpubHtml(title=chapter.title, file_name=f"part-{3 - i}.xhtml")
-            item.content = f"<h1>{chapter.title}</h1>" + "".join(
-                f"<p>{p}</p>" for p in chapter.paragraphs
-            )
-            spine.append(item)
-        for item in reversed(spine):
-            book.add_item(item)
-        book.spine = spine
-        book.toc = spine
-        book.add_item(epub.EpubNav())
-        book.add_item(epub.EpubNcx())
-        path = self.root / "harbor.epub"
-        epub.write_epub(str(path), book)
+        pdf, epub_source = make_book_samples(self.chapters, self.root)
         expected = list(self.mapping)
         for fmt, data in [
             (".txt", b"\xef\xbb\xbf" + self.source.read_bytes()),
-            (".pdf", doc.tobytes()),
-            (".epub", path.read_bytes()),
+            (".pdf", pdf),
+            (".epub", epub_source),
         ]:
             chapters = parse_book(data, fmt, 65536)
             self.check(f"{fmt} 章数", len(chapters), 3)
@@ -96,7 +104,6 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual(
                 [c.title for c in chapters], [c.title for c in self.chapters]
             )
-        doc.close()
 
     def test_outputs_and_repair(self):
         """双语成品、目录和损坏文件重建"""

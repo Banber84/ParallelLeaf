@@ -5,9 +5,11 @@
 
 """从同一份有序的双语内容生成 EPUB 目录、章节和可分页的 PDF。"""
 
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
+from zipfile import ZipFile
 
 import pymupdf
 from ebooklib import epub
@@ -18,9 +20,17 @@ from worker.translation import pieces
 
 def chapter_body(chapter: Chapter, translations: dict[str, str]) -> str:
     """按原文在上、译文在下的顺序生成转义后的章段。"""
-    blocks = [f"<h1>{escape(chapter.title)}</h1>"]
-    for source in chapter.paragraphs:
-        target = "".join(translations[text] for text in pieces(source))
+    pairs = (
+        (source, "".join(translations[text] for text in pieces(source)))
+        for source in chapter.paragraphs
+    )
+    return bilingual_body(chapter.title, pairs)
+
+
+def bilingual_body(title: str, pairs: Iterable[tuple[str, str]]) -> str:
+    """将有序原译文对渲染为两个导出格式共用的章节正文。"""
+    blocks = [f"<h1>{escape(title)}</h1>"]
+    for source, target in pairs:
         blocks.extend(
             [
                 f'<p lang="en">{escape(source)}</p>',
@@ -72,3 +82,15 @@ def export_pdf(path: Path, bodies: list[tuple[str, str]]):
             story.write(writer, lambda *_: (page, frame, None))
     finally:
         writer.close()
+
+
+def validate_artifact(path: Path, fmt: str) -> None:
+    """完整读取生成的 EPUB 或 PDF，确认可作为成品登记。"""
+    if fmt == "epub":
+        with ZipFile(path) as book:
+            if book.testzip() or book.read("mimetype") != b"application/epub+zip":
+                raise ValueError("EPUB 校验失败。")
+    else:
+        with pymupdf.open(path) as book:
+            if not len(book) or not all(page.get_text().strip() for page in book):
+                raise ValueError("PDF 校验失败。")

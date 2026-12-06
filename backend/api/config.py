@@ -31,6 +31,15 @@ class Settings(BaseSettings):
     # 单文件上传大小上限，单位字节。上限待确认，暂定 20 MiB。
     max_upload_bytes: int = Field(default=20 * 1024 * 1024, gt=0)
     storage_root: Path = Path("runtime")
+    mysql_host: str = "127.0.0.1"
+    mysql_port: int = Field(default=3306, gt=0, le=65535)
+    mysql_database: str = "parallel_leaf"
+    mysql_user: str = "parallel_leaf"
+    mysql_password: SecretStr = SecretStr("")
+    # 本机通过 Unix 套接字连接时填写。
+    mysql_unix_socket: str | None = None
+    worker_lease_seconds: int = Field(default=90, ge=3)
+    worker_poll_seconds: float = Field(default=2, gt=0)
     deepl_auth_key: SecretStr = SecretStr("")
     upload_ttl_seconds: int = Field(default=86400, gt=0)
     check_timeout_seconds: int = Field(default=15, gt=0)

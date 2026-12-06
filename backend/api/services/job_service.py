@@ -5,8 +5,14 @@
 
 """任务创建、历史、详情、预览、重试与下载的业务逻辑。"""
 
+import logging
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi.responses import FileResponse
+
+from api.config import get_settings
 
 from api.errors import ApiError, ErrorCode
 from api.repositories.interfaces import JobRecord, Repositories, UserRecord
@@ -22,7 +28,7 @@ from api.schemas.jobs import (
     RetryResponse,
 )
 
-# 失败错误码到用户可读消息的映射。TODO: 与 Worker 写入的失败码对齐后定稿。
+# 将 Worker 的失败码映射为用户可读的提示。
 FAILURE_MESSAGES: dict[str, str] = {
     "EMPTY_BOOK": "正文为空，请更换包含正文的文件。",
     "INVALID_SOURCE_FILE": "文件结构无法读取，请更换文件。",
@@ -162,16 +168,7 @@ def get_preview(
     if job.status != "succeeded":
         raise ApiError(409, ErrorCode.JOB_NOT_READY, "任务尚未完成，暂无法预览。")
 
-    # TODO: 从 job_chapters / job_paragraphs 读取并按章节分页。骨架阶段 Worker
-    # 尚未写入章段，成功任务暂返回空结构。
-    return PreviewResponse(
-        chapters=[],
-        chapter_order=chapter_order,
-        page=page,
-        page_size=page_size,
-        total_paragraphs=0,
-        paragraphs=[],
-    )
+    return repos.jobs.preview(job_id, user.id, chapter_order, page, page_size)
 
 
 def retry_job(job_id: str, user: UserRecord, repos: Repositories) -> RetryResponse:
@@ -180,20 +177,36 @@ def retry_job(job_id: str, user: UserRecord, repos: Repositories) -> RetryRespon
     return RetryResponse(job_id=job.id, status=JobStatus.PENDING)
 
 
-def require_artifact(
+def download_artifact(
     job_id: str,
     fmt: str,
     user: UserRecord,
     repos: Repositories,
-) -> None:
-    """校验任务可下载指定成品，否则抛出对应错误。
-
-    TODO: 成功后从持久卷读取已登记成品并返回文件流。骨架阶段尚无真实成品，
-    成功任务暂返回不可用。
-    """
+) -> FileResponse:
+    """检查归属和文件可用性后返回私有卷中的指定成品。"""
     job = repos.jobs.get(job_id, user.id)
     if job is None:
         raise ApiError(404, ErrorCode.JOB_NOT_FOUND, "任务不存在。")
     if job.status != "succeeded":
         raise ApiError(409, ErrorCode.JOB_NOT_READY, "任务尚未完成，暂无法下载。")
+    artifact = repos.jobs.artifact(job_id, user.id, fmt)
+    if artifact:
+        key, size = artifact
+        path = get_settings().storage_root / key
+        try:
+            with path.open("rb") as source:
+                if path.stat().st_size == size and source.read(1):
+                    media = (
+                        "application/pdf" if fmt == "pdf" else "application/epub+zip"
+                    )
+                    return FileResponse(
+                        path,
+                        media_type=media,
+                        filename=f"{Path(job.display_title).stem}.{fmt}",
+                    )
+        except OSError:
+            pass
+    logging.getLogger(__name__).warning(
+        "已登记成品暂不可读：任务 %s，格式 %s", job_id, fmt
+    )
     raise ApiError(503, ErrorCode.ARTIFACT_UNAVAILABLE, "成品暂不可读，请稍后再试。")

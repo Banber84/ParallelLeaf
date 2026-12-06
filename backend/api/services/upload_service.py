@@ -16,6 +16,7 @@ from anyio import CapacityLimiter, fail_after, run_process, to_thread
 from fastapi import UploadFile
 
 from api.config import Settings
+from api.database import CommitUncertain
 from api.errors import ApiError, ErrorCode
 from api.repositories.interfaces import Repositories, UploadRecord, UserRecord
 from api.schemas.uploads import UploadResponse
@@ -51,8 +52,10 @@ async def create_upload(
     repos: Repositories,
     settings: Settings,
 ) -> UploadResponse:
-    """在私有卷内暂存上传文件，预检失败或登记失败时回收本次文件。"""
+    """通过预检后发布并登记原书，仅在明确登记失败时回收。"""
     filename = file.filename or ""
+    if len(filename) > 255:
+        raise ApiError(422, ErrorCode.INVALID_REQUEST, "文件名最长为 255 个字符。")
     input_format = Path(filename).suffix.lower()[1:]
     if input_format not in {"txt", "pdf", "epub"}:
         raise ApiError(
@@ -106,7 +109,9 @@ async def create_upload(
         )
         path.replace(target)
         try:
-            repos.uploads.create(upload)
+            await to_thread.run_sync(repos.uploads.create, upload)
+        except CommitUncertain:
+            raise
         except Exception:
             target.unlink()
             raise

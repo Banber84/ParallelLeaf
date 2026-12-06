@@ -95,6 +95,4 @@ def download(
     repos: Repositories = Depends(get_repositories),
 ) -> Response:
     """下载指定格式的成品，成功后返回文件流。"""
-    job_service.require_artifact(job_id, format.value, user, repos)
-    # 骨架阶段 require_artifact 总会抛出错误；成品读取待 Worker 落地后实现。
-    return Response()
+    return job_service.download_artifact(job_id, format.value, user, repos)

@@ -3,47 +3,19 @@
 
 # @contributor banber
 
-"""内存占位仓库，用于契约骨架演示，进程重启后数据重置。
+"""为 API 契约测试提供隔离的进程内记录。"""
 
-后续用 MySQL 实现替换：新增 repositories/mysql.py 并实现同名接口，
-服务层与路由无需改动。
-"""
-
-import base64
-import json
 from datetime import datetime, timezone
 from threading import Lock
-from uuid import UUID
 
 from api.errors import ApiError, ErrorCode
+from api.repositories.cursor import make_cursor, parse_cursor
 from api.repositories.interfaces import (
     JobRecord,
     Repositories,
     UploadRecord,
     UserRecord,
 )
-
-
-def _make_cursor(created_at: datetime, job_id: str) -> str:
-    """把上一页末项的排序信息编码为不透明游标。"""
-    payload = json.dumps({"c": created_at.isoformat(), "id": job_id})
-    return base64.urlsafe_b64encode(payload.encode("utf-8")).decode("ascii")
-
-
-def _parse_cursor(cursor: str) -> tuple[datetime, str]:
-    """解码游标，返回上一页末项的创建时间与任务 ID。"""
-    try:
-        if len(cursor) > 512:
-            raise ValueError
-        payload = base64.b64decode(cursor, altchars=b"-_", validate=True)
-        data = json.loads(payload)
-        created_at = datetime.fromisoformat(data["c"])
-        job_id = data["id"]
-        if created_at.tzinfo is None or not isinstance(job_id, str):
-            raise ValueError
-        return created_at, str(UUID(job_id))
-    except (ValueError, KeyError, TypeError) as exc:
-        raise ApiError(422, ErrorCode.INVALID_REQUEST, "历史分页参数无效。") from exc
 
 
 def _now() -> datetime:
@@ -169,7 +141,7 @@ class MemoryJobRepository:
 
         start = 0
         if cursor is not None:
-            cursor_created, cursor_id = _parse_cursor(cursor)
+            cursor_created, cursor_id = parse_cursor(cursor)
             # 跳过已返回的项，从严格早于游标末项的位置继续。
             for index, job in enumerate(jobs):
                 if (job.created_at, job.id) < (cursor_created, cursor_id):
@@ -182,7 +154,7 @@ class MemoryJobRepository:
         next_cursor = None
         if start + limit < len(jobs):
             last = page[-1]
-            next_cursor = _make_cursor(last.created_at, last.id)
+            next_cursor = make_cursor(last.created_at, last.id)
         return page, next_cursor
 
     def set_pending(self, job_id: str, user_id: int) -> JobRecord:
@@ -197,6 +169,14 @@ class MemoryJobRepository:
             job.failure_retryable = False
             job.updated_at = _now()
         return job
+
+    def preview(self, job_id, user_id, chapter_order, page, page_size):
+        """测试仓库没有已导出的章节。"""
+        raise ApiError(404, ErrorCode.CHAPTER_NOT_FOUND, "章节不存在。")
+
+    def artifact(self, job_id, user_id, fmt):
+        """测试仓库没有已登记的成品。"""
+        return None
 
 
 def build_memory_repositories() -> Repositories:

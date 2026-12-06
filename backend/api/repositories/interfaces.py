@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
+from api.schemas.jobs import PreviewResponse
+
 
 @dataclass
 class UserRecord:
@@ -96,6 +98,14 @@ class JobRepository(Protocol):
     ) -> tuple[list[JobRecord], str | None]: ...
 
     def set_pending(self, job_id: str, user_id: int) -> JobRecord: ...
+
+    def preview(
+        self, job_id: str, user_id: int, chapter_order: int, page: int, page_size: int
+    ) -> PreviewResponse: ...
+
+    def artifact(
+        self, job_id: str, user_id: int, fmt: str
+    ) -> tuple[str, int] | None: ...
 
 
 @dataclass

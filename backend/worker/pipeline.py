@@ -9,14 +9,12 @@ import hashlib
 from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from zipfile import ZipFile
 
-import pymupdf
 from filelock import FileLock, Timeout
 from pydantic import BaseModel, Field, computed_field
 
 from api.config import get_settings
-from worker.exporters import chapter_body, export_epub, export_pdf
+from worker.exporters import chapter_body, export_epub, export_pdf, validate_artifact
 from worker.parsers import Chapter, parse_book
 from worker.translation import TranslationError, batches, pieces
 
@@ -74,17 +72,9 @@ def _export(job, directory, checkpoint):
             temp = Path(staging) / target.name
             if fmt == "epub":
                 export_epub(temp, job.title, bodies, job.source_hash)
-                with ZipFile(temp) as book:
-                    if (
-                        book.testzip()
-                        or book.read("mimetype") != b"application/epub+zip"
-                    ):
-                        raise ValueError("生成的 EPUB 无法读取。")
             else:
                 export_pdf(temp, bodies)
-                with pymupdf.open(temp) as doc:
-                    if not len(doc) or not all(page.get_text().strip() for page in doc):
-                        raise ValueError("生成的 PDF 缺少可读文字。")
+            validate_artifact(temp, fmt)
             digest = _digest(temp)
             temp.replace(target)
             job.artifacts[fmt] = digest
