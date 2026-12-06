@@ -1,0 +1,99 @@
+# @contributor Banber84
+name: CI
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: 前端测试与构建
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: web
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+  backend:
+    name: API、Worker 与 MySQL 回归
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: backend
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: parallel_leaf_ci
+          MYSQL_ROOT_HOST: "%"
+          MYSQL_ROOT_PASSWORD: parallelleaf-ci
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="mysqladmin ping --protocol=TCP --host=127.0.0.1 --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+          --health-start-period=20s
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: 安装锁定依赖
+        id: dependencies
+        run: uv sync --locked --group dev
+      - name: API 契约回归
+        run: uv run --locked python run_tests.py
+      - name: Worker 回归
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: uv run --locked python run_tests.py --worker
+      - name: 真实 MySQL 集成测试
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        env:
+          PL_TEST_MYSQL: "1"
+          MYSQL_HOST: 127.0.0.1
+          MYSQL_PORT: ${{ job.services.mysql.ports['3306'] }}
+          MYSQL_DATABASE: parallel_leaf_ci
+          MYSQL_USER: root
+          MYSQL_PASSWORD: parallelleaf-ci
+        run: |
+          mkdir -p ../_extra/test-reports
+          uv run --locked python -m unittest discover -s tests -p 'test_mysql*.py' -v 2>&1 | tee ../_extra/test-reports/mysql.log
+      - name: 保存后端测试报告
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: backend-test-reports
+          path: _extra/test-reports/
