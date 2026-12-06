@@ -42,3 +42,24 @@ docker compose up -d --no-deps worker
 - **公网 HTTPS。** 在主机的 HTTPS 反向代理上配置证书并转发到 `127.0.0.1:8080`。在 `.env` 设置 `ALLOWED_ORIGIN=https://实际域名` 和 `COOKIE_SECURE=true`，然后重新执行启动命令。MySQL、API 和 Worker 仅通过容器网络通信。
 - **宿主机连接 MySQL。** 在 [Compose 配置](../compose.yaml)的 `db` 服务中取消 `ports` 和下一行的注释，执行 `docker compose up -d --no-deps db`。客户端连接 `127.0.0.1:13306`，数据库和用户名均为 `parallel_leaf`，密码取根目录 `.env` 中的 `MYSQL_PASSWORD`。关闭映射时重新注释这两行并执行同一命令。
 - **升级。** 等待正在处理的任务结束，停止服务并成组备份数据库卷和书籍卷，保留对应的应用版本。切换到目标版本后，重新执行构建与启动命令，检查迁移日志，并用历史任务验证预览和下载。如果需要回退且旧代码与新库结构不兼容，使用升级前的版本和配套备份恢复。
+
+## 测试环境自动部署
+
+[Deploy staging 工作流](../.github/workflows/deploy-staging.yml)在 `develop` 的推送通过 CI 后准备同一提交的 Web、后端和 MySQL 8.4 镜像，再通过 SSH 上传镜像并更新测试主机。将工作流合入 GitHub 默认分支后，`workflow_run` 才会触发。推送给测试环境的提交也需要带有对应的 Compose 配置和部署脚本。
+
+1. 在目标 Linux 主机准备 Docker、Compose v2.24.4 或更新版本、Python 3、Bash 和 tar。创建部署账号和独立的测试目录，账号应能通过 SSH 登录、写入目录并操作 Docker。在目录中按[部署配置示例](../.env.example)建立 `.env`，填写两组测试数据库密码。如与其他环境共用主机，选择未被占用的 `WEB_PORT`。公网 HTTPS 沿用上文反向代理配置。
+2. 在 GitHub 仓库的 Settings → Environments 创建 `staging` 环境，添加下列变量和密钥。将专用部署公钥加入目标账号的 `authorized_keys`，从可信渠道获取并核对服务器主机公钥。
+
+   | 类别 | 名称 | 用途 |
+   | --- | --- | --- |
+   | 变量 | `STAGING_SSH_HOST`、`STAGING_SSH_USER` | 测试主机地址和 SSH 登录用户。 |
+   | 变量 | `STAGING_SSH_PORT` | SSH 端口，默认 `22`。 |
+   | 变量 | `STAGING_DIRECTORY` | 部署目录的绝对路径，例如 `/srv/parallelleaf-staging`。该目录存放服务器自己的 `.env`。 |
+   | 变量 | `STAGING_URL` | 在测试主机上可访问的站点来源，例如 `http://127.0.0.1:8080`。应与 `.env` 的 `ALLOWED_ORIGIN` 一致。启用安全 Cookie 时使用实际 HTTPS 地址。 |
+   | 变量 | `STAGING_KNOWN_HOSTS` | 通过可信渠道验证过的 SSH `known_hosts` 记录。非标准端口使用对应的 `[主机]:端口` 记录。 |
+   | 密钥 | `STAGING_SSH_KEY` | 对应部署公钥的专用私钥，供 Actions 非交互登录。 |
+
+   构建默认面向 `linux/amd64`。ARM64 主机在仓库级 Actions Variables 中设置 `STAGING_PLATFORM=linux/arm64`。如果主机只能从局域网访问，在局域网内为此部署作业配置专用的自托管 runner，并在仓库级变量 `STAGING_DEPLOY_RUNNER` 指定其标签。该 runner 需能使用 Docker、Bash、tar、gzip、SSH 客户端和 GitHub CLI，也需能访问构建所用的镜像仓库和依赖源。
+3. 推送或合入一项改动到 `develop`，在 GitHub Actions 查看 CI 和 Deploy staging。Runner 用提交 SHA 标记镜像，通过 SSH 向目标主机的 `docker image load` 发送压缩镜像。服务器用本地镜像执行 Compose 更新。
+
+[测试环境 Compose 配置](../compose.staging.yaml)使用独立项目名 `parallelleaf-staging` 和相应的数据卷，关闭 MySQL 的宿主机端口映射，Worker 使用固定译文。每次部署通过 Web 入口注册新验收账号、创建一条样书任务，并验证双语预览和两个下载文件。这些记录保存在测试数据库。成功部署的提交 SHA 记录在服务器部署目录的 `.deployed-sha`。启动或验收失败时，Actions 输出 Compose 状态和服务日志，数据库迁移后的回退仍需按上节的兼容性和备份要求处理。
