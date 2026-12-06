@@ -20,6 +20,9 @@ jobs:
     runs-on: ${{ vars.STAGING_DEPLOY_RUNNER || 'ubuntu-24.04' }}
     environment: staging
     timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
     concurrency:
       group: parallelleaf-staging
       cancel-in-progress: false
@@ -49,10 +52,26 @@ jobs:
           done
           docker pull --platform "$TARGET_PLATFORM" mysql:8.4
           docker tag mysql:8.4 "parallelleaf-staging-mysql:$RELEASE_SHA"
+      - name: 打包镜像
+        shell: bash
+        run: |
+          docker image save "parallelleaf-staging-web:$RELEASE_SHA" \
+            "parallelleaf-staging-backend:$RELEASE_SHA" "parallelleaf-staging-mysql:$RELEASE_SHA" |
+            gzip -1 > "$RUNNER_TEMP/parallelleaf-images.tar.gz"
+      - name: 保存部署镜像包
+        id: image_bundle
+        uses: actions/upload-artifact@v6
+        with:
+          name: staging-images-${{ github.event.workflow_run.head_sha }}
+          path: ${{ runner.temp }}/parallelleaf-images.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
       - name: 连接测试主机并应用镜像
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ steps.image_bundle.outputs.artifact-id }}
           STAGING_SSH_HOST: ${{ vars.STAGING_SSH_HOST }}
           STAGING_SSH_PORT: ${{ vars.STAGING_SSH_PORT || '22' }}
           STAGING_SSH_USER: ${{ vars.STAGING_SSH_USER }}
@@ -98,10 +117,14 @@ jobs:
           web_image="parallelleaf-staging-web:$RELEASE_SHA"
           backend_image="parallelleaf-staging-backend:$RELEASE_SHA"
           mysql_image="parallelleaf-staging-mysql:$RELEASE_SHA"
-          docker image save "$web_image" "$backend_image" "$mysql_image" | gzip -1 |
-            "${ssh_command[@]}" 'docker image load'
-
           printf -v remote_command 'bash %q %q %q %q %q %q' \
             "$release_dir/scripts/deploy_staging.sh" "$STAGING_DIRECTORY" "$STAGING_URL" \
             "$web_image" "$backend_image" "$mysql_image"
-          "${ssh_command[@]}" "$remote_command"
+
+          # 只把限时下载链接交给服务器，GitHub 令牌留在 runner 上。
+          download_url="$(curl --fail --silent --show-error --max-time 15 \
+            --header "Authorization: Bearer $GH_TOKEN" --output /dev/null --write-out '%{redirect_url}' \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip")"
+          [[ "$download_url" == https://* ]] ||
+            { printf '未取得镜像包下载链接。\n' >&2; exit 1; }
+          printf '%s\n' "$download_url" | "${ssh_command[@]}" "$remote_command"
