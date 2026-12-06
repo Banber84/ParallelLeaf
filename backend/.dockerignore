@@ -1,0 +1,15 @@
+**
+!pyproject.toml
+!uv.lock
+!README.md
+!api/
+!api/**
+!worker/
+!worker/**
+!migrations/
+!migrations/*.sql
+!migrate.py
+!tests/
+!tests/fixtures/
+!tests/fixtures/harbor-zh.json
+**/__pycache__/
