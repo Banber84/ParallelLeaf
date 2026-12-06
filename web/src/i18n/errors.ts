@@ -1,0 +1,38 @@
+// @contributor QiHao
+import { locale } from '../composables/usePreferences'
+import { t } from './messages'
+
+const errors: Record<string, string> = {
+  INVALID_CREDENTIALS: 'Incorrect username or password.',
+  AUTH_REQUIRED: 'Please sign in to continue.',
+  ORIGIN_NOT_ALLOWED: 'This site is not allowed to send this request.',
+  JOB_NOT_FOUND: 'This translation is unavailable.',
+  UPLOAD_NOT_FOUND: 'This upload has expired or is unavailable. Check the file again.',
+  CHAPTER_NOT_FOUND: 'This chapter is unavailable.',
+  USERNAME_TAKEN: 'This username is already taken.',
+  INVALID_USERNAME: 'Start with an English letter. Use 1–64 ASCII letters, digits or symbols, without spaces.',
+  INVALID_PASSWORD: 'Include an uppercase letter, a lowercase letter and a number.',
+  JOB_NOT_READY: 'This translation is not ready yet.',
+  JOB_NOT_RETRYABLE: 'This translation cannot be retried.',
+  FILE_TOO_LARGE: 'This file is too large. Choose a smaller file.',
+  UNSUPPORTED_FILE_FORMAT: 'Choose a TXT, EPUB or PDF file.',
+  TXT_INVALID_ENCODING: 'Save the text file as UTF-8 and choose it again.',
+  EMPTY_BOOK: 'The book has no readable text. Choose a file with text.',
+  PDF_NO_TEXT_LAYER: 'Choose a PDF with selectable text.',
+  PDF_PASSWORD_REQUIRED: 'Choose a PDF that opens without a password.',
+  INVALID_SOURCE_FILE: 'The file is damaged or incomplete. Export it again.',
+  FILE_CHECK_TIMEOUT: 'The file check exceeded its limits. Try again or choose a smaller file.',
+  INVALID_REQUEST: 'The request is invalid. Check your input and try again.',
+  UNSUPPORTED_LANGUAGE_PAIR: 'Only English to Chinese is supported.',
+  ARTIFACT_UNAVAILABLE: 'This download is temporarily unavailable. Try again later.',
+  TRANSLATION_TIMEOUT: 'Translation timed out.',
+  TRANSLATION_RATE_LIMITED: 'The translation service is rate-limited. Try again later.',
+  TRANSLATION_UNAVAILABLE: 'The translation service is unavailable.',
+  EXPORT_FAILED: 'The bilingual book could not be exported.',
+  WORKER_INTERRUPTED: 'Processing was interrupted. Retry this translation.',
+}
+
+export function serviceMessage(code: string, message: string) {
+  if (locale.value === 'zh-CN' && message) return message
+  return (locale.value === 'en' && errors[code]) || t('请求未完成，请稍后重试。')
+}

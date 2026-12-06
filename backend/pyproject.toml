@@ -1,0 +1,33 @@
+[project]
+name = "backend"
+version = "0.1.0"
+description = "ParallelLeaf 双语电子书后端：FastAPI 接口与独立 Worker。"
+readme = "README.md"
+authors = [
+    { name = "banber", email = "banber114514@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi",
+    "uvicorn",
+    "pydantic-settings",
+    "python-multipart",
+    "argon2-cffi>=25.1.0",
+    "pypdf[crypto]>=7.2.0",
+    "defusedxml>=0.7.1",
+    "anyio>=4.16.0",
+    "pymupdf>=1.26,<2",
+    "ebooklib>=0.21",
+    "deepl>=2.0.0",
+    "filelock>=4.3.2",
+    "pymysql[rsa]>=1.1.1,<2",
+]
+
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "tabulate[widechars]>=0.10.0",
+]

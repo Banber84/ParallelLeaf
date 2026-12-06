@@ -1,0 +1,275 @@
+#!/usr/bin/env python
+# -*- coding:utf-8 -*-
+
+# @contributor QiHao
+
+"""实现账号隔离、事务受理、游标历史和双语内容读取。"""
+
+from dataclasses import asdict
+from datetime import UTC
+
+from pymysql.err import IntegrityError
+
+from api.database import transaction
+from api.errors import ApiError, ErrorCode
+from api.repositories.cursor import make_cursor, parse_cursor
+from api.repositories.interfaces import (
+    JobRecord,
+    Repositories,
+    UploadRecord,
+    UserRecord,
+)
+from api.schemas.jobs import PreviewResponse
+
+
+class MySQLUsers:
+    """按原始大小写查找账号，由唯一约束仲裁并发注册。"""
+
+    def create(self, username, password_hash):
+        """登记账号，将用户名冲突转换为注册错误。"""
+        try:
+            with transaction() as cur:
+                cur.execute(
+                    "INSERT INTO users(username,password_hash) VALUES (%s,%s)",
+                    (username, password_hash),
+                )
+                return UserRecord(cur.lastrowid, username, password_hash)
+        except IntegrityError as exc:
+            if exc.args[0] != 1062:
+                raise
+            raise ApiError(409, ErrorCode.USERNAME_TAKEN, "用户名已被注册。") from exc
+
+    def get_by_username(self, username):
+        """精确匹配原始用户名，包括尾部空白。"""
+        with transaction() as cur:
+            cur.execute(
+                "SELECT id,username,password_hash FROM users WHERE username=BINARY %s",
+                (username,),
+            )
+            row = cur.fetchone()
+            return UserRecord(**row) if row else None
+
+    def get_by_id(self, user_id):
+        """按内部账号编号读取登录身份。"""
+        with transaction() as cur:
+            cur.execute(
+                "SELECT id,username,password_hash FROM users WHERE id=%s", (user_id,)
+            )
+            row = cur.fetchone()
+            return UserRecord(**row) if row else None
+
+
+class MySQLSessions:
+    """按会话摘要查找有效账号，在数据库时间下验证有效期。"""
+
+    def create(self, token_hash, user_id, expires_at):
+        """为本次登录登记独立会话。"""
+        with transaction() as cur:
+            cur.execute(
+                "INSERT INTO user_sessions(token_hash,user_id,expires_at) VALUES (%s,%s,%s)",
+                (token_hash, user_id, expires_at),
+            )
+
+    def find_user_id(self, token_hash):
+        """只返回仍有效且未撤销的会话账号。"""
+        with transaction() as cur:
+            cur.execute(
+                """SELECT user_id FROM user_sessions WHERE token_hash=%s
+                           AND revoked_at IS NULL AND expires_at > UTC_TIMESTAMP(6)""",
+                (token_hash,),
+            )
+            row = cur.fetchone()
+            return row["user_id"] if row else None
+
+    def revoke(self, token_hash):
+        """幂等地撤销指定令牌对应的会话。"""
+        with transaction() as cur:
+            cur.execute(
+                """UPDATE user_sessions SET revoked_at=UTC_TIMESTAMP(6)
+                           WHERE token_hash=%s AND revoked_at IS NULL""",
+                (token_hash,),
+            )
+
+
+class MySQLUploads:
+    """登记通过预检的文件，按账号取回原书元数据。"""
+
+    def create(self, upload):
+        """在原书发布后登记存储键和预检结果。"""
+        with transaction() as cur:
+            cur.execute(
+                """INSERT INTO job_uploads
+                (id,user_id,original_filename,source_storage_key,input_format,size_bytes,expires_at)
+                VALUES (%(id)s,%(user_id)s,%(original_filename)s,%(source_storage_key)s,
+                        %(input_format)s,%(size_bytes)s,%(expires_at)s)""",
+                asdict(upload),
+            )
+
+    def get(self, upload_id, user_id):
+        """读取当前账号的上传记录。"""
+        with transaction() as cur:
+            cur.execute(
+                """SELECT id,user_id,original_filename,source_storage_key,input_format,
+                           size_bytes,expires_at FROM job_uploads WHERE id=%s AND user_id=%s""",
+                (upload_id, user_id),
+            )
+            row = cur.fetchone()
+            if row:
+                row["expires_at"] = row["expires_at"].replace(tzinfo=UTC)
+                return UploadRecord(**row)
+            return None
+
+
+_JOB_DETAIL = """
+    SELECT j.id, j.user_id, j.upload_id, COALESCE(j.book_title,u.original_filename) AS display_title,
+           j.source_lang, j.target_lang, j.status, j.stage, j.failure_code, j.failure_retryable,
+           j.created_at, j.updated_at,
+           (SELECT NULLIF(COUNT(*),0) FROM job_chapters c JOIN job_paragraphs p ON p.chapter_id=c.id
+             WHERE c.job_id=j.id) AS total_paragraphs,
+           (SELECT COUNT(p.target_text) FROM job_chapters c JOIN job_paragraphs p ON p.chapter_id=c.id
+             WHERE c.job_id=j.id) AS completed_paragraphs
+      FROM translation_jobs j JOIN job_uploads u ON u.id=j.upload_id
+"""
+
+
+def _job(row):
+    row["created_at"] = row["created_at"].replace(tzinfo=UTC)
+    row["updated_at"] = row["updated_at"].replace(tzinfo=UTC)
+    return JobRecord(**row)
+
+
+class MySQLJobs:
+    """受理及查询当前账号的任务。"""
+
+    def create_once(self, candidate, expires_at):
+        """锁定本人上传并重新读取到期时间，重复确认返回已有任务。"""
+        with transaction() as cur:
+            cur.execute(
+                """SELECT expires_at FROM job_uploads WHERE id=%s AND user_id=%s FOR UPDATE""",
+                (candidate.upload_id, candidate.user_id),
+            )
+            upload = cur.fetchone()
+            if upload:
+                cur.execute(
+                    _JOB_DETAIL + "WHERE j.upload_id=%s AND j.user_id=%s",
+                    (candidate.upload_id, candidate.user_id),
+                )
+                existing = cur.fetchone()
+                if existing:
+                    return _job(existing), False
+                cur.execute("SELECT UTC_TIMESTAMP(6) AS now")
+                if upload["expires_at"] > cur.fetchone()["now"]:
+                    cur.execute(
+                        """INSERT INTO translation_jobs(id,user_id,upload_id,source_lang,target_lang)
+                                   VALUES (%s,%s,%s,%s,%s)""",
+                        (
+                            candidate.id,
+                            candidate.user_id,
+                            candidate.upload_id,
+                            candidate.source_lang,
+                            candidate.target_lang,
+                        ),
+                    )
+                    return candidate, True
+            raise ApiError(
+                404, ErrorCode.UPLOAD_NOT_FOUND, "上传不可用或已过期，请重新选择文件。"
+            )
+
+    def get(self, job_id, user_id):
+        """在同一条查询中取得任务状态与已提交段落的进度。"""
+        with transaction() as cur:
+            cur.execute(
+                _JOB_DETAIL + "WHERE j.id=%s AND j.user_id=%s", (job_id, user_id)
+            )
+            row = cur.fetchone()
+            return _job(row) if row else None
+
+    def list(self, user_id, cursor, limit):
+        """按时间和任务 ID 倒序读取一页个人历史。"""
+        query = _JOB_DETAIL + "WHERE j.user_id=%s"
+        args = [user_id]
+        if cursor is not None:
+            timestamp, job_id = parse_cursor(cursor)
+            query += " AND (j.created_at,j.id) < (%s,%s)"
+            args.extend((timestamp.astimezone(UTC), job_id))
+        with transaction() as cur:
+            cur.execute(
+                query + " ORDER BY j.created_at DESC,j.id DESC LIMIT %s",
+                (*args, limit + 1),
+            )
+            rows = cur.fetchall()
+        page = [_job(row) for row in rows[:limit]]
+        next_cursor = (
+            make_cursor(page[-1].created_at, page[-1].id) if len(rows) > limit else None
+        )
+        return page, next_cursor
+
+    def set_pending(self, job_id, user_id):
+        """将可重试的失败任务重新排队，并发重复请求返回冲突。"""
+        with transaction() as cur:
+            cur.execute(
+                """UPDATE translation_jobs SET status='pending',failure_code=NULL,failure_retryable=FALSE
+                        WHERE id=%s AND user_id=%s AND status='failed' AND failure_retryable=TRUE""",
+                (job_id, user_id),
+            )
+            changed = cur.rowcount
+            cur.execute(
+                _JOB_DETAIL + "WHERE j.id=%s AND j.user_id=%s", (job_id, user_id)
+            )
+            row = cur.fetchone()
+            if not row:
+                raise ApiError(404, ErrorCode.JOB_NOT_FOUND, "任务不存在。")
+            if not changed:
+                raise ApiError(409, ErrorCode.JOB_NOT_RETRYABLE, "当前任务无法重试。")
+            return _job(row)
+
+    def preview(self, job_id, user_id, chapter_order, page, page_size):
+        """按章返回当前账号已完成任务的原译文分页。"""
+        with transaction() as cur:
+            cur.execute(
+                """SELECT c.id,c.chapter_order,c.title FROM job_chapters c
+                JOIN translation_jobs j ON j.id=c.job_id WHERE j.id=%s AND j.user_id=%s AND j.status='succeeded'
+                ORDER BY c.chapter_order""",
+                (job_id, user_id),
+            )
+            chapters = cur.fetchall()
+            chapter = next(
+                (c for c in chapters if c["chapter_order"] == chapter_order), None
+            )
+            if chapter is None:
+                raise ApiError(404, ErrorCode.CHAPTER_NOT_FOUND, "章节不存在。")
+            cur.execute(
+                "SELECT COUNT(*) AS n FROM job_paragraphs WHERE chapter_id=%s",
+                (chapter["id"],),
+            )
+            count = cur.fetchone()["n"]
+            offset = min((page - 1) * page_size, count)
+            cur.execute(
+                """SELECT paragraph_order,source_text,target_text FROM job_paragraphs
+                        WHERE chapter_id=%s ORDER BY paragraph_order LIMIT %s OFFSET %s""",
+                (chapter["id"], page_size, offset),
+            )
+            return PreviewResponse(
+                chapters=chapters,
+                chapter_order=chapter_order,
+                page=page,
+                page_size=page_size,
+                total_paragraphs=count,
+                paragraphs=list(cur.fetchall()),
+            )
+
+    def artifact(self, job_id, user_id, fmt):
+        """取得已完成任务中指定成品的相对存储键和字节数。"""
+        with transaction() as cur:
+            cur.execute(
+                """SELECT a.storage_key,a.size_bytes FROM job_artifacts a JOIN translation_jobs j ON j.id=a.job_id
+                           WHERE j.id=%s AND j.user_id=%s AND j.status='succeeded' AND a.format=%s""",
+                (job_id, user_id, fmt),
+            )
+            row = cur.fetchone()
+            return (row["storage_key"], row["size_bytes"]) if row else None
+
+
+def build_mysql_repositories():
+    """装配无连接状态的服务仓库，每次操作独立提交。"""
+    return Repositories(MySQLUsers(), MySQLSessions(), MySQLUploads(), MySQLJobs())

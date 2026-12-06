@@ -1,0 +1,496 @@
+#!/usr/bin/env python
+# -*- coding:utf-8 -*-
+
+# @contributor QiHao
+
+"""使用临时 MySQL 库、独立 HTTP 服务进程与 Worker 验证持久化契约。"""
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+import unittest
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock, patch
+from zipfile import ZipFile
+
+import httpx
+import pymupdf
+from defusedxml.ElementTree import fromstring
+from pymysql import IntegrityError
+
+from api.config import get_settings
+from api.database import connect, transaction
+from migrate import migrate
+from tests.test_worker import FIXTURES, make_book_samples
+from worker import queue
+from worker.database_worker import run_claim
+from worker.maintenance import expire_uploads, orphans
+from worker.parsers import Chapter, parse_book
+from worker.translation import TranslationError, pieces
+
+BACKEND = Path(__file__).resolve().parents[1]
+
+
+@unittest.skipUnless(
+    os.getenv("PL_TEST_MYSQL") == "1", "设置 PL_TEST_MYSQL=1 运行独立 MySQL 验收"
+)
+class DatabaseTests(unittest.TestCase):
+    """每个用例创建专用数据库，结束时仅移除该库。"""
+
+    def setUp(self):
+        db_name = "pl_test_" + uuid.uuid4().hex
+        admin = self.enterContext(connect())
+        with admin.cursor() as cur:
+            cur.execute(f"CREATE DATABASE {db_name} CHARACTER SET utf8mb4")
+        self.addCleanup(self.drop_database, admin, db_name)
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                {
+                    "MYSQL_DATABASE": db_name,
+                    "STORAGE_ROOT": str(self.root),
+                    "COOKIE_SECURE": "false",
+                    "ALLOWED_ORIGIN": "",
+                },
+            )
+        )
+        get_settings.cache_clear()
+        self.addCleanup(get_settings.cache_clear)
+        migrate()
+        self.socket = self.enterContext(socket.socket())
+        self.socket.bind(("127.0.0.1", 0))
+        self.socket.listen()
+        self.start_api()
+        self.client = self.client_device()
+        self.credentials = {"username": "Reader_01", "password": "Sample123"}
+        self.auth(self.client, self.credentials)
+        self.txt = (FIXTURES / "harbor.txt").read_bytes()
+        self.mapping = json.loads((FIXTURES / "harbor-zh.json").read_bytes())
+
+    @staticmethod
+    def drop_database(admin, name):
+        """清理本用例创建的随机数据库。"""
+        with admin.cursor() as cur:
+            cur.execute(f"DROP DATABASE {name}")
+
+    def client_device(self):
+        """建立独立 Cookie 容器。"""
+        port = self.socket.getsockname()[1]
+        return self.enterContext(
+            httpx.Client(base_url=f"http://127.0.0.1:{port}/api/v1/", trust_env=False)
+        )
+
+    def start_api(self):
+        """用已有监听套接字启动新 API 进程，以便在原地址验证重启。"""
+        fd = self.socket.fileno()
+        self.api = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "uvicorn",
+                "api.main:app",
+                "--fd",
+                str(fd),
+                "--log-level",
+                "error",
+            ],
+            cwd=BACKEND,
+            pass_fds=(fd,),
+        )
+        self.addCleanup(self.stop_process, self.api)
+
+    @staticmethod
+    def stop_process(process):
+        """等待本用例启动的子进程退出。"""
+        if process.poll() is None:
+            process.terminate()
+            process.wait(timeout=10)
+
+    def auth(self, client, credentials):
+        """注册并在指定设备登录。"""
+        self.assertEqual(
+            client.post("auth/register", json=credentials).status_code, 201
+        )
+        self.assertEqual(client.post("auth/login", json=credentials).status_code, 200)
+
+    def upload(self, name, data):
+        """通过真实 HTTP 上传原书。"""
+        reply = self.client.post("job-uploads", files={"file": (name, data)})
+        self.assertEqual(reply.status_code, 201, reply.text)
+        return reply.json()["upload_id"]
+
+    def create(self, upload_id):
+        """请求创建任务。"""
+        return self.client.post("jobs", json={"upload_id": upload_id})
+
+    def process_once(self):
+        """在另一个进程中认领任务并使用离线译文处理。"""
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "worker.database_worker",
+                "--once",
+                "--translations",
+                str(FIXTURES / "harbor-zh.json"),
+            ],
+            cwd=BACKEND,
+            check=True,
+            timeout=40,
+        )
+
+    def test_end_to_end(self):
+        """三格式任务、并发受理、实际内容、双设备会话与服务重启。"""
+        other = self.client_device()
+        self.auth(other, {**self.credentials, "username": "reader_01"})
+        self.assertEqual(
+            self.client.post("auth/register", json=self.credentials).status_code, 409
+        )
+        self.assertEqual(
+            other.post(
+                "auth/login", json={**self.credentials, "username": "Reader_01 "}
+            ).status_code,
+            401,
+        )
+        for name, data in (("bad.txt", b"\xff"), ("bad.epub", b"invalid")):
+            self.assertEqual(
+                self.client.post(
+                    "job-uploads", files={"file": (name, data)}
+                ).status_code,
+                422,
+            )
+        with pymupdf.open() as blank:
+            blank.new_page()
+            self.assertEqual(
+                self.client.post(
+                    "job-uploads", files={"file": ("blank.pdf", blank.tobytes())}
+                ).status_code,
+                422,
+            )
+        self.assertEqual(self.client.get("jobs").json()["items"], [])
+        chapters = parse_book(self.txt, ".txt", 65536)
+        pdf, epub = make_book_samples(chapters, self.root)
+        ids = []
+        for fmt, data in (("txt", self.txt), ("epub", epub), ("pdf", pdf)):
+            upload_id = self.upload(f"harbor.{fmt}", data)
+            with ThreadPoolExecutor(12) as pool:
+                replies = list(pool.map(self.create, [upload_id] * 12))
+            self.assertCountEqual([r.status_code for r in replies], [202] + [200] * 11)
+            self.assertEqual(len({r.json()["job_id"] for r in replies}), 1)
+            job_id = replies[0].json()["job_id"]
+            ids.append(job_id)
+            path = "jobs/" + job_id
+            self.assertIsNone(self.client.get(path).json()["total_paragraphs"])
+            self.assertEqual(self.client.get(path + "/preview").status_code, 409)
+            self.process_once()
+            detail = self.client.get(path).json()
+            self.assertEqual(
+                (
+                    detail["status"],
+                    detail["completed_paragraphs"],
+                    detail["total_paragraphs"],
+                ),
+                ("succeeded", 9, 9),
+                detail,
+            )
+            self.assertEqual(detail["download_formats"], ["epub", "pdf"])
+            for n, chapter in enumerate(chapters, 1):
+                preview = self.client.get(
+                    path + "/preview", params={"chapter_order": n}
+                ).json()
+                pairs = [
+                    (p["source_text"], p["target_text"]) for p in preview["paragraphs"]
+                ]
+                self.assertEqual(
+                    pairs, [(s, self.mapping[s]) for s in chapter.paragraphs]
+                )
+                self.assertEqual(preview["total_paragraphs"], 3)
+            self.assertEqual(
+                self.client.get(path + "/preview?chapter_order=4").status_code, 404
+            )
+            self.assertEqual(
+                self.client.get(path + "/preview?page=2&page_size=2").json()[
+                    "paragraphs"
+                ][0]["paragraph_order"],
+                3,
+            )
+            book = self.client.get(path + "/download?format=epub")
+            self.assertEqual(book.headers["content-type"], "application/epub+zip")
+            with ZipFile(BytesIO(book.content)) as z:
+                nav = fromstring(z.read("EPUB/nav.xhtml"))
+                targets = [a.attrib["href"] for a in nav.findall(".//{*}a")]
+                self.assertEqual(len(targets), 3)
+                for ch, target in zip(chapters, targets, strict=True):
+                    actual = [
+                        p.text
+                        for p in fromstring(z.read("EPUB/" + target)).findall(".//{*}p")
+                    ]
+                    self.assertEqual(
+                        actual, [t for s in ch.paragraphs for t in (s, self.mapping[s])]
+                    )
+            book = self.client.get(path + "/download?format=pdf")
+            with pymupdf.open(stream=book.content, filetype="pdf") as doc:
+                text = "".join("".join(page.get_text().split()) for page in doc)
+            expected = "".join(
+                ch.title + "".join(s + self.mapping[s] for s in ch.paragraphs)
+                for ch in chapters
+            )
+            self.assertEqual(text, "".join(expected.split()))
+            for suffix in ("", "/preview", "/download?format=pdf"):
+                self.assertEqual(other.get(path + suffix).status_code, 404)
+            self.assertEqual(other.post(path + "/retry").status_code, 404)
+        self.assertEqual(other.get("jobs").json()["items"], [])
+        self.stop_process(self.api)
+        migrate()
+        self.start_api()
+        self.assertEqual(self.client.get("auth/me").json()["username"], "Reader_01")
+        device = self.client_device()
+        self.assertEqual(
+            device.post("auth/login", json=self.credentials).status_code, 200
+        )
+        self.assertEqual(self.client.post("auth/logout").status_code, 204)
+        self.assertEqual(self.client.get("auth/me").status_code, 401)
+        first = device.get("jobs?limit=1").json()
+        rest = device.get("jobs", params={"cursor": first["next_cursor"]}).json()
+        self.assertEqual(
+            [r["job_id"] for r in first["items"] + rest["items"]], ids[::-1]
+        )
+        for fmt in ("epub", "pdf"):
+            self.assertEqual(
+                device.get(f"jobs/{ids[0]}/download?format={fmt}").status_code, 200
+            )
+        with transaction() as cur:
+            cur.execute(
+                "SELECT storage_key FROM job_artifacts WHERE job_id=%s AND format='pdf'",
+                (ids[0],),
+            )
+            (self.root / cur.fetchone()["storage_key"]).unlink()
+        self.assertEqual(
+            device.get(f"jobs/{ids[0]}/download?format=pdf").status_code, 503
+        )
+
+    def test_recovery(self):
+        """旧令牌被拒、同一任务续跑、翻译超时和单格式恢复。"""
+        job_id = self.create(self.upload("harbor.txt", self.txt)).json()["job_id"]
+        path = "jobs/" + job_id
+        with ThreadPoolExecutor(2) as pool:
+            claims = list(pool.map(lambda _: queue.claim_next(), range(2)))
+        self.assertEqual(claims.count(None), 1)
+        old = next(c for c in claims if c)
+        chapters = parse_book(self.txt, ".txt", 65536)
+        queue.save_chapters(old, chapters)
+        with transaction() as cur:
+            cur.execute(
+                "UPDATE translation_jobs SET lease_expires_at=UTC_TIMESTAMP(6) WHERE id=%s",
+                (job_id,),
+            )
+        queue.recover_expired()
+        self.assertEqual(
+            self.client.get(path).json()["error"]["code"], "WORKER_INTERRUPTED"
+        )
+        with ThreadPoolExecutor(2) as pool:
+            replies = list(
+                pool.map(lambda _: self.client.post(path + "/retry"), range(2))
+            )
+        self.assertCountEqual([r.status_code for r in replies], [202, 409])
+        current = queue.claim_next()
+        for action in (
+            lambda: queue.renew(old),
+            lambda: queue.save_translations(old, []),
+            lambda: queue.register_artifact(old, "pdf", "old.pdf", 1, True),
+        ):
+            with self.assertRaises(queue.LeaseLost):
+                action()
+        translate = Mock(
+            side_effect=[
+                [self.mapping[s] for s in chapters[0].paragraphs],
+                TranslationError("TRANSLATION_TIMEOUT", "模拟超时"),
+            ]
+        )
+        with self.assertLogs("worker.database_worker", "ERROR"):
+            run_claim(current, translate)
+        detail = self.client.get(path).json()
+        self.assertEqual(
+            (detail["completed_paragraphs"], detail["error"]["code"]),
+            (3, "TRANSLATION_TIMEOUT"),
+        )
+        self.client.post(path + "/retry").raise_for_status()
+        remaining = Mock(side_effect=lambda parts: [self.mapping[s] for s in parts])
+        with (
+            patch(
+                "worker.database_worker.export_pdf", side_effect=OSError("磁盘写入失败")
+            ),
+            self.assertLogs("worker.database_worker", "ERROR"),
+        ):
+            run_claim(queue.claim_next(), remaining)
+        self.assertEqual(sum(len(call.args[0]) for call in remaining.call_args_list), 6)
+        detail = self.client.get(path).json()
+        self.assertEqual(
+            (detail["error"]["code"], detail["download_formats"]), ("EXPORT_FAILED", [])
+        )
+        with transaction() as cur:
+            cur.execute(
+                "SELECT storage_key FROM job_artifacts WHERE job_id=%s", (job_id,)
+            )
+            key = cur.fetchone()["storage_key"]
+        epub = self.root / key
+        initial = epub.stat().st_mtime_ns
+        self.client.post(path + "/retry").raise_for_status()
+        self.process_once()
+        self.assertEqual(self.client.get(path).json()["status"], "succeeded")
+        self.assertEqual(epub.stat().st_mtime_ns, initial)
+        self.assertEqual(
+            self.client.get(path + "/download?format=epub").content, epub.read_bytes()
+        )
+
+    def test_split_paragraph_and_renewal(self):
+        """慢批次运行期间续租，跨批失败的长段仅在重组完整后计入进度。"""
+        short = "Harbor."
+        long = " ".join(f"Sentence {n}." for n in range(15))
+        job_id = self.create(
+            self.upload("split.txt", f"{short}\n\n{long}".encode())
+        ).json()["job_id"]
+        path = "jobs/" + job_id
+        with (
+            patch("worker.translation.MAX_PIECE_CHARS", 24),
+            patch("worker.translation.MAX_BATCH_ITEMS", 1),
+            patch.object(get_settings(), "worker_lease_seconds", 3),
+        ):
+
+            def translate_slowly(batch):
+                if batch == [short]:
+                    time.sleep(3.3)
+                    queue.recover_expired()
+                return ["译" + part for part in batch]
+
+            count = 0
+
+            def interrupt(batch):
+                nonlocal count
+                count += 1
+                if count == 3:
+                    raise TranslationError("TRANSLATION_TIMEOUT", "模拟中断")
+                return translate_slowly(batch)
+
+            with self.assertLogs("worker.database_worker", "ERROR"):
+                run_claim(queue.claim_next(), interrupt)
+            detail = self.client.get(path).json()
+            self.assertEqual(
+                (detail["completed_paragraphs"], detail["total_paragraphs"]), (1, 2)
+            )
+            self.assertEqual(detail["error"]["code"], "TRANSLATION_TIMEOUT")
+            self.client.post(path + "/retry").raise_for_status()
+            retry = Mock(side_effect=lambda batch: ["译" + text for text in batch])
+            run_claim(queue.claim_next(), retry)
+            self.assertNotIn(
+                short, [part for call in retry.call_args_list for part in call.args[0]]
+            )
+            pairs = self.client.get(path + "/preview").json()["paragraphs"]
+            self.assertEqual(
+                [p["target_text"] for p in pairs],
+                ["译" + short, "".join("译" + part for part in pieces(long))],
+            )
+
+    def test_large_paragraph(self):
+        """单段超过 16 MiB 的原书仍在 20 MiB 上传预算内，可完整存储。"""
+        source = "a" * (16 * 1024 * 1024 + 1)
+        upload_id = self.upload("long.txt", source.encode())
+        job_id = self.create(upload_id).json()["job_id"]
+        claim = queue.claim_next()
+        self.assertEqual(claim.id, job_id)
+        queue.save_chapters(claim, [Chapter(title="长段测试", paragraphs=[source])])
+        with transaction() as cur:
+            cur.execute(
+                "SELECT id, OCTET_LENGTH(source_text) AS size FROM job_paragraphs"
+            )
+            row = cur.fetchone()
+        self.assertEqual(row["size"], len(source))
+        queue.save_translations(claim, [(row["id"], source)])
+        self.assertEqual(
+            self.client.get("jobs/" + job_id).json()["completed_paragraphs"], 1
+        )
+
+    def test_schema(self):
+        """核对业务表、注释、章段唯一键和任务扫描所需的复合索引。"""
+        with transaction() as cur:
+            cur.execute("""SELECT table_name AS name,table_comment AS note FROM information_schema.tables
+                           WHERE table_schema=DATABASE()""")
+            tables = {row["name"]: row["note"] for row in cur.fetchall()}
+            self.assertEqual(
+                set(tables),
+                {
+                    "users",
+                    "user_sessions",
+                    "job_uploads",
+                    "translation_jobs",
+                    "job_chapters",
+                    "job_paragraphs",
+                    "job_artifacts",
+                    "schema_migrations",
+                },
+            )
+            self.assertTrue(all(tables.values()))
+            cur.execute("""SELECT column_name FROM information_schema.columns
+                           WHERE table_schema=DATABASE() AND column_comment=''""")
+            self.assertFalse(cur.fetchall())
+            cur.execute("""SELECT table_name AS tbl,non_unique AS non_unique_key,
+                                  GROUP_CONCAT(column_name ORDER BY seq_in_index) AS cols
+                           FROM information_schema.statistics WHERE table_schema=DATABASE()
+                           GROUP BY table_name,index_name,non_unique""")
+            indexes = {
+                (r["tbl"], r["non_unique_key"], r["cols"]) for r in cur.fetchall()
+            }
+            self.assertTrue(
+                {
+                    ("job_chapters", 0, "job_id,chapter_order"),
+                    ("job_paragraphs", 0, "chapter_id,paragraph_order"),
+                    ("job_artifacts", 0, "job_id,format"),
+                    ("job_uploads", 0, "id,user_id"),
+                    ("translation_jobs", 0, "upload_id"),
+                    ("translation_jobs", 1, "user_id,created_at,id"),
+                    ("translation_jobs", 1, "status,created_at,id"),
+                    ("translation_jobs", 1, "status,lease_expires_at"),
+                }.issubset(indexes)
+            )
+
+    def test_constraints_and_cleanup(self):
+        """到期清理与确认并发、外键归属和提交不明后的孤立文件核对。"""
+        used, unused = [self.upload("book.txt", self.txt) for _ in range(2)]
+        job_id = self.create(used).json()["job_id"]
+        with transaction() as cur:
+            cur.execute("UPDATE job_uploads SET expires_at=UTC_TIMESTAMP(6)")
+            cur.execute("SELECT id,source_storage_key FROM job_uploads")
+            keys = {
+                r["id"]: self.root / r["source_storage_key"] for r in cur.fetchall()
+            }
+        with ThreadPoolExecutor(2) as pool:
+            cleanup = pool.submit(expire_uploads)
+            duplicate = pool.submit(self.create, used)
+            self.assertEqual(cleanup.result(), 1)
+            self.assertEqual(duplicate.result().json()["job_id"], job_id)
+        self.assertEqual(self.create(unused).status_code, 404)
+        self.assertTrue(keys[used].exists())
+        self.assertFalse(keys[unused].exists())
+        fake = keys[used].with_name("orphan.txt")
+        fake.touch()
+        self.assertEqual(list(orphans(self.root)), [fake])
+        other = self.client_device()
+        self.auth(other, {**self.credentials, "username": "Other"})
+        foreign_upload = self.upload("other.txt", self.txt)
+        self.assertEqual(
+            other.post("jobs", json={"upload_id": foreign_upload}).status_code, 404
+        )
+        with self.assertRaises(IntegrityError), transaction() as cur:
+            cur.execute(
+                """INSERT INTO translation_jobs (id,user_id,upload_id,source_lang,target_lang)
+                           SELECT %s,id,%s,'en','zh' FROM users WHERE username='Other'""",
+                (str(uuid.uuid4()), foreign_upload),
+            )

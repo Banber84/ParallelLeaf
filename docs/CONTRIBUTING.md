@@ -46,9 +46,12 @@ docs(deploy): 补充服务器启动步骤
 
 团队新建的手写源文件在文件头用 `@contributor` 标记参与实现的成员。标签后留一个半角空格，再写成员的 GitHub 用户名。多人共同实现时每人一行。后续成员对文件的主要逻辑作出实质贡献时，可追加自己的标签，并保留已有标记。
 
-使用文件所属语言的注释语法。如果文件以 shebang 或编码声明开头，标签放在这些声明之后。Python 标签放在模块文档字符串之前，Vue 标签放在 `<template>` 等顶层区块之前。
+使用文件所属语言的注释语法。Python 文件统一使用下例的前两行，空一行后写贡献者标记，再写模块文档字符串。Vue 标签放在 `<template>` 等顶层区块之前。
 
 ```python
+#!/usr/bin/env python
+# -*- coding:utf-8 -*-
+
 # @contributor github-user-a
 # @contributor github-user-b
 

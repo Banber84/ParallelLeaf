@@ -4,6 +4,8 @@
 
 课设环境采用单机部署，Worker 初始一次处理一个任务。MySQL 任务表保存排队状态和处理权。账号使用区分大小写的用户名和密码。上传大小和文件保留期限待确认。
 
+Vue 在浏览器本地保存外观和界面语言偏好，分别使用 `parallelleaf.theme` 和 `parallelleaf.locale`。首次使用默认浅色和简体中文。界面语言只控制页面显示，创建任务仍提交英译中的语言参数。
+
 ## 时序图
 
 ### 正常流程
@@ -145,6 +147,11 @@ erDiagram
     JOB_CHAPTERS ||--o{ JOB_PARAGRAPHS : 包含
     TRANSLATION_JOBS ||--o{ JOB_ARTIFACTS : 生成
 
+    SCHEMA_MIGRATIONS {
+        varchar name PK
+        char checksum
+        datetime applied_at
+    }
     USERS {
         bigint id PK
         varchar username UK
@@ -182,8 +189,8 @@ erDiagram
         bigint id PK
         bigint chapter_id FK
         int paragraph_order
-        mediumtext source_text
-        mediumtext target_text
+        longtext source_text
+        longtext target_text
     }
     JOB_ARTIFACTS {
         char job_id PK, FK
@@ -205,8 +212,11 @@ erDiagram
 | `translation_jobs` 翻译任务 | `id CHAR(36)`，`user_id BIGINT UNSIGNED`，`upload_id CHAR(36)`，`book_title VARCHAR(255)` 可空，`source_lang`、`target_lang` 为 `VARCHAR(16)`。 | FastAPI 使用通过预检的上传 ID 创建，Worker 解析后可补写 `book_title`。 |
 | `translation_jobs` 状态与租约 | `status VARCHAR(10)` 默认 `pending`，`stage VARCHAR(12)`、`failure_code VARCHAR(40)`、`claim_token BINARY(16)`、`lease_expires_at` 可空，`failure_retryable BOOLEAN` 默认 `FALSE`。`created_at`、`updated_at` 记录创建及最近更新时间。 | Worker 认领、续租并记录阶段和结果。FastAPI 受理重试时重新排队。 |
 | `job_chapters` 章节 | `id BIGINT UNSIGNED`，`job_id CHAR(36)`，`chapter_order INT UNSIGNED`，`title VARCHAR(255)`。缺少章名时生成“第 N 章”。 | Worker 解析后写入。 |
-| `job_paragraphs` 双语段落 | `id BIGINT UNSIGNED`，`chapter_id BIGINT UNSIGNED`，`paragraph_order INT UNSIGNED`，`source_text MEDIUMTEXT`，`target_text MEDIUMTEXT` 可空。 | Worker 解析时写原文，翻译批次完成后写译文。 |
+| `job_paragraphs` 双语段落 | `id BIGINT UNSIGNED`，`chapter_id BIGINT UNSIGNED`，`paragraph_order INT UNSIGNED`，`source_text LONGTEXT`，`target_text LONGTEXT` 可空。 | Worker 解析时写原文，翻译批次完成后写译文。 |
 | `job_artifacts` 导出成品 | `job_id CHAR(36)`，`format VARCHAR(4)`，`storage_key VARCHAR(255)`，`size_bytes BIGINT UNSIGNED`，`created_at DATETIME(6)`。 | Worker 完成文件校验后登记，重建同一格式时更新该记录。 |
+| `schema_migrations` 迁移记录 | `name VARCHAR(128)` 主键，`checksum CHAR(64)`，`applied_at DATETIME(6)` 默认当前时间。三列均不可空。 | 迁移入口在每个编号 SQL 全部执行后登记文件名及 SHA-256，再次执行时核对摘要。 |
+
+原书允许上传 20 MiB 的 TXT。为支持超过 16 MiB 的单段，原译文字段使用 `LONGTEXT`。所有业务表与列的默认值和注释见[首版迁移](../backend/migrations/001_initial.sql)。数据库连接按 UTC 写入，创建时间默认当前时间，任务更新时间随更新自动写入。
 
 ### 约束和索引
 
@@ -223,7 +233,7 @@ erDiagram
 
 所有外键按 ER 图建立。数据库用约束限制状态、阶段、输入格式和成品格式的取值，要求 `running` 任务具有阶段、令牌和租约，`failed` 任务具有错误码。跨表规则由服务层在事务内检查，包括成功任务必须具备两种成品记录。成品路径只保存相对于持久卷的存储键。建表迁移应给表和字段加注释。 [技术规范](TECHNICAL_STANDARDS.md) · [MySQL CHECK 约束](https://dev.mysql.com/doc/refman/8.4/en/create-table-check-constraints.html)
 
-`users.username` 使用 `ascii_bin` 比较。数据库查重、唯一索引和登录查询都按大小写精确匹配。例如 `Reader_01` 与 `reader_01` 对应不同的 `user_id`。 [MySQL ASCII 排序规则](https://dev.mysql.com/doc/refman/8.4/en/charset-we-sets.html) · [MySQL 二进制排序规则](https://dev.mysql.com/doc/refman/8.4/en/charset-binary-collations.html)
+`users.username` 使用 `ascii_bin` 比较。数据库查重、唯一索引和登录查询都按大小写精确匹配。例如 `Reader01` 与 `reader01` 对应不同的 `user_id`。 [MySQL ASCII 排序规则](https://dev.mysql.com/doc/refman/8.4/en/charset-we-sets.html) · [MySQL 二进制排序规则](https://dev.mysql.com/doc/refman/8.4/en/charset-binary-collations.html)
 
 ## API 设计
 
@@ -233,10 +243,10 @@ erDiagram
 
 | 字段 | 注册规则 | 失败提示 |
 | --- | --- | --- |
-| `username` | 对原始输入做全串匹配，字符集合为 `[A-Za-z0-9_]`。不能为空，最长 64 个字符。首尾空格、中间空格和其他空白字符均触发错误。存储时保留大小写。 | “用户名只能使用英文字母、数字和下划线，长度为 1–64 个字符。” |
+| `username` | 注册时对原始输入做全串匹配，模式为 `[A-Za-z][!-~]{0,63}`。首字母之后允许 ASCII 可见字符（U+0021 至 U+007E），空白字符均触发错误。存储时保留大小写。 | “用户名须以英文字母开头，长度为 1–64 个字符，可使用英文字母、数字和半角符号，不能包含空格。” |
 | `password` | 至少各含一个 `A–Z`、`a–z` 和 `0–9` 范围内的字符。特殊符号可选，按用户输入的原始字符串计算密码哈希。 | “密码需同时包含大写字母、小写字母和数字。” |
 
-Vue 在提交前提示格式问题，FastAPI 在写入前执行相同校验。登录按原始大小写查询用户名，并使用原始密码验证哈希。注册接口捕获数据库用户名唯一约束冲突，返回 `409 USERNAME_TAKEN`。
+Vue 在提交前提示格式问题，FastAPI 在写入前执行相同校验。已有账号继续使用原用户名登录。登录按原始大小写查询用户名，并使用原始密码验证哈希。注册接口捕获数据库用户名唯一约束冲突，返回 `409 USERNAME_TAKEN`。
 
 邮箱绑定、邮箱归属验证和经由已验证邮箱重置密码安排在后续开发。
 
@@ -323,7 +333,7 @@ Vue 在提交前提示格式问题，FastAPI 在写入前执行相同校验。�
 
 | 用例 | 要观察的设计结果 |
 | --- | --- |
-| 账号校验与查重 | 有空格的用户名被拒绝。缺少任一种必需字符的密码被拒绝，特殊符号可选。`Reader_01` 与 `reader_01` 能分别注册并使用各自的凭据登录。重复提交完全相同的用户名返回 `409`。 |
+| 账号校验与查重 | 单个字母、纯字母及含半角符号的用户名可注册。数字或符号开头、含空白的用户名被拒绝。缺少任一种必需字符的密码被拒绝，特殊符号可选。`Reader01` 与 `reader01` 能分别注册并使用各自的凭据登录。重复提交完全相同的用户名返回 `409`。 |
 | 文件选择与错误提示 | 无文字层 PDF、无效 UTF-8 TXT、纯空白 TXT 和损坏的 EPUB 在选文件阶段显示各自原因，个人历史没有新增任务。有图像封面和文字正文的 PDF 可提交。 |
 | 快速更换文件与重复确认 | 旧文件的预检结果无法覆盖当前文件。重复提交同一 `upload_id` 只创建一个任务，且创建时只传上传 ID 和语言方向。 |
 | 浏览器关闭后重新打开 | 原任务继续处理，重新打开可按原 ID 查询进度。 |
