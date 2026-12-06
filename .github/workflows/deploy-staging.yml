@@ -1,0 +1,107 @@
+# @contributor Banber84
+name: Deploy staging
+
+on:
+  workflow_run:
+    workflows: [CI]
+    branches: [develop]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: 构建、部署并验证测试环境
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ${{ vars.STAGING_DEPLOY_RUNNER || 'ubuntu-24.04' }}
+    environment: staging
+    timeout-minutes: 45
+    concurrency:
+      group: parallelleaf-staging
+      cancel-in-progress: false
+    env:
+      RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+      TARGET_PLATFORM: ${{ vars.STAGING_PLATFORM || 'linux/amd64' }}
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@v3
+        if: env.TARGET_PLATFORM == 'linux/arm64'
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - name: 准备本次部署的镜像
+        run: |
+          set -euo pipefail
+          for component in web backend; do
+            docker buildx build --platform "$TARGET_PLATFORM" --load \
+              --tag "parallelleaf-staging-$component:$RELEASE_SHA" \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$RELEASE_SHA" \
+              "$component"
+          done
+          docker pull --platform "$TARGET_PLATFORM" mysql:8.4
+          docker tag mysql:8.4 "parallelleaf-staging-mysql:$RELEASE_SHA"
+      - name: 连接测试主机并应用镜像
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_SSH_HOST: ${{ vars.STAGING_SSH_HOST }}
+          STAGING_SSH_PORT: ${{ vars.STAGING_SSH_PORT || '22' }}
+          STAGING_SSH_USER: ${{ vars.STAGING_SSH_USER }}
+          STAGING_DIRECTORY: ${{ vars.STAGING_DIRECTORY }}
+          STAGING_URL: ${{ vars.STAGING_URL }}
+          STAGING_KNOWN_HOSTS: ${{ vars.STAGING_KNOWN_HOSTS }}
+          STAGING_SSH_KEY: ${{ secrets.STAGING_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          latest_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/develop" --jq .object.sha)"
+          if [[ "$latest_sha" != "$RELEASE_SHA" ]]; then
+            printf 'develop 已更新，跳过本次部署。\n'
+            exit 0
+          fi
+
+          # 目录将用于远端 shell 命令，保持绝对路径且仅使用常见路径字符。
+          [[ "$STAGING_DIRECTORY" =~ ^/[a-zA-Z0-9_./-]+$ && "$STAGING_DIRECTORY" != "/" ]] ||
+            { printf '请设置有效的 STAGING_DIRECTORY。\n' >&2; exit 1; }
+          : "${STAGING_SSH_HOST:?缺少测试主机地址}"
+          : "${STAGING_SSH_USER:?缺少测试主机用户}"
+          : "${STAGING_URL:?缺少测试站点访问地址}"
+          : "${STAGING_KNOWN_HOSTS:?缺少测试主机公钥记录}"
+          : "${STAGING_SSH_KEY:?缺少部署 SSH 私钥}"
+
+          umask 077
+          ssh_dir="$(mktemp -d "${RUNNER_TEMP}/parallelleaf-ssh.XXXXXX")"
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$STAGING_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          printf '%s\n' "$STAGING_SSH_KEY" > "$ssh_dir/id"
+          ssh_command=(
+            ssh -T -p "$STAGING_SSH_PORT" -l "$STAGING_SSH_USER" -i "$ssh_dir/id"
+            -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=10
+            -o ServerAliveInterval=15 -o ServerAliveCountMax=4
+            -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$ssh_dir/known_hosts"
+            -- "$STAGING_SSH_HOST"
+          )
+
+          release_dir="${STAGING_DIRECTORY%/}/releases/$RELEASE_SHA"
+          tar -cf - compose.yaml compose.staging.yaml scripts/deploy_staging.sh \
+            scripts/smoke_staging.py backend/tests/fixtures/harbor.txt |
+            "${ssh_command[@]}" "umask 077 && mkdir -p '$release_dir' && tar -xf - -C '$release_dir'"
+
+          web_image="parallelleaf-staging-web:$RELEASE_SHA"
+          backend_image="parallelleaf-staging-backend:$RELEASE_SHA"
+          mysql_image="parallelleaf-staging-mysql:$RELEASE_SHA"
+          docker image save "$web_image" "$backend_image" "$mysql_image" | gzip -1 |
+            "${ssh_command[@]}" 'docker image load'
+
+          printf -v remote_command 'bash %q %q %q %q %q %q' \
+            "$release_dir/scripts/deploy_staging.sh" "$STAGING_DIRECTORY" "$STAGING_URL" \
+            "$web_image" "$backend_image" "$mysql_image"
+          "${ssh_command[@]}" "$remote_command"
