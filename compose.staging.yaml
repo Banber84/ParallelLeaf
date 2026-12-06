@@ -1,0 +1,23 @@
+# @contributor Banber84
+x-backend: &backend
+  build: !reset null
+  image: "${STAGING_BACKEND_IMAGE:?请设置测试环境的后端镜像}"
+
+services:
+  db:
+    image: "${STAGING_MYSQL_IMAGE:?请设置测试环境的 MySQL 镜像}"
+    ports: !reset []
+  migrate: *backend
+  api: *backend
+  worker:
+    <<: *backend
+    environment:
+      DEEPL_AUTH_KEY: ""
+  web:
+    build: !reset null
+    image: "${STAGING_WEB_IMAGE:?请设置测试环境的 Web 镜像}"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
