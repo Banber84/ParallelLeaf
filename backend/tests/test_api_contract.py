@@ -13,6 +13,7 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
+from string import punctuation
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -57,7 +58,7 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
                 headers={"Origin": "http://reader.test"},
             )
         )
-        self.credentials = {"username": "Reader_01", "password": "Sample123"}
+        self.credentials = {"username": "Reader01", "password": "Sample123"}
         for action, status in [("register", 201), ("login", 200)]:
             response = await self.client.post(
                 f"{PREFIX}/auth/{action}", json=self.credentials
@@ -145,7 +146,7 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
                 (422, "INVALID_REQUEST"),
             )
 
-        other = {**self.credentials, "username": "reader_01"}
+        other = {**self.credentials, "username": "reader01"}
         self.check_equal(
             "注册仅大小写不同的用户名",
             (await self.client.post(f"{PREFIX}/auth/register", json=other)).status_code,
@@ -165,9 +166,45 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
             response = await self.client.get(f"{PREFIX}/jobs/{ids[0]}{suffix}")
             self.check_equal(f"跨账号访问{label}", response.status_code, 404)
 
+    async def test_registration_username_rules(self):
+        """注册允许单个字母、纯字母及首字母后可选的数字和 ASCII 符号。"""
+        allowed = (
+            "a", "reader", "READER", "r9", "Old_Name", "a-b", "r@home",
+            "a" + punctuation, "Z" + "~" * 63,
+        )
+        for username in allowed:
+            with self.subTest(username=username):
+                response = await self.client.post(
+                    f"{PREFIX}/auth/register", json={**self.credentials, "username": username}
+                )
+                self.assertEqual(response.status_code, 201)
+                self.assertEqual(response.json()["username"], username)
+        credentials = {**self.credentials, "username": "a" + punctuation}
+        login = await self.client.post(f"{PREFIX}/auth/login", json=credentials)
+        self.assertEqual(login.status_code, 200)
+        self.assertEqual(login.json()["username"], credentials["username"])
+        for username in ("", "9reader", "123", "_r", "r！", "r\x7f", "a b",
+                         " a", "a ", "a\n", "汉字", "a" * 65):
+            with self.subTest(username=username):
+                response = await self.client.post(
+                    f"{PREFIX}/auth/register", json={**self.credentials, "username": username}
+                )
+                self.assertEqual(response.status_code, 422)
+                self.assertEqual(response.json()["error"]["code"], "INVALID_USERNAME")
+
+    async def test_legacy_username_login(self):
+        """旧规则下注册的账号仍可按原用户名登录。"""
+        hashed = self.repos.users.get_by_username(self.credentials["username"]).password_hash
+        self.repos.users.create("9Old_Name", hashed)
+        response = await self.client.post(
+            f"{PREFIX}/auth/login", json={**self.credentials, "username": "9Old_Name"}
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["username"], "9Old_Name")
+
     async def test_origin_and_password(self):
         """密码和会话来源校验"""
-        hashed = self.repos.users.get_by_username("Reader_01").password_hash
+        hashed = self.repos.users.get_by_username("Reader01").password_hash
         self.check_equal("密码哈希使用 Argon2id", hashed.startswith("$argon2id$"), True)
         bad = await self.client.post(
             f"{PREFIX}/auth/login", json={**self.credentials, "password": "wrong"}

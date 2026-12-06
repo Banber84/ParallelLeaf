@@ -225,6 +225,15 @@ __marimo__/
 # Mac
 .DS_Store
 
+# 前端依赖、工具缓存和测试覆盖率产物
+node_modules/
+.npm/
+.vite/
+.vite-temp/
+.vitest/
+*.tsbuildinfo
+/web/coverage/
+
 # 本地后端的私有原书存储目录。
 /backend/runtime/
 

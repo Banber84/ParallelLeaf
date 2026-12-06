@@ -9,7 +9,7 @@ import re
 
 from api.errors import ApiError, ErrorCode
 
-USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_]{1,64}$")
+USERNAME_PATTERN = re.compile(r"[A-Za-z][!-~]{0,63}")
 
 
 def validate_username(username: str) -> None:
@@ -18,7 +18,7 @@ def validate_username(username: str) -> None:
         raise ApiError(
             422,
             ErrorCode.INVALID_USERNAME,
-            "用户名只能使用英文字母、数字和下划线，长度为 1–64 个字符。",
+            "用户名须以英文字母开头，长度为 1–64 个字符，可使用英文字母、数字和半角符号，不能包含空格。",
         )
 
 

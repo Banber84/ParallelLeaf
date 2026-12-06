@@ -1,0 +1,116 @@
+// @contributor QiHao
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { defineComponent } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import UploadView from '../src/views/UploadView.vue'
+import DetailView from '../src/views/DetailView.vue'
+import BilingualPreview from '../src/components/BilingualPreview.vue'
+import FilePicker from '../src/components/FilePicker.vue'
+
+const http = vi.fn<typeof fetch>()
+const wrappers: VueWrapper[] = []
+const response = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
+const okUpload = (id: string) => response({ upload_id: id, expires_at: new Date(Date.now() + 60000).toISOString() })
+const row = {
+  job_id: 'job-a', display_title: 'Harbor', source_lang: 'en', target_lang: 'zh', created_at: '2026-12-01T00:00:00Z',
+  completed_paragraphs: 3, total_paragraphs: 9, stage: 'translating', error: null, download_formats: [],
+}
+beforeEach(() => { http.mockReset(); vi.stubGlobal('fetch', http) })
+afterEach(() => {
+  for (const wrapper of wrappers.splice(0)) wrapper.unmount()
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
+async function setup(page: typeof UploadView | typeof DetailView, path: string) {
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { path: '/jobs', component: { template: '<div />' } },
+    { path: '/jobs/new', component: UploadView },
+    { path: '/jobs/:jobId', component: DetailView, props: true },
+  ] })
+  await router.push(path)
+  const global = { plugins: [router] }
+  const wrapper = page === UploadView ? mount(UploadView, { global }) : mount(DetailView, { props: { jobId: 'job-a' }, global })
+  wrappers.push(wrapper)
+  return { wrapper, router }
+}
+
+describe('文件预检与创建', () => {
+  it('选择第二个文件后，即使前一个请求迟到也只提交当前上传', async () => {
+    let finishFirst!: (response: Response) => void
+    http.mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve }))
+      .mockResolvedValueOnce(okUpload('B')).mockResolvedValueOnce(response({ job_id: 'job-a' }, 202))
+    const { wrapper, router } = await setup(UploadView, '/jobs/new')
+    const picker = wrapper.getComponent(FilePicker)
+    picker.vm.$emit('select', new File(['a'], 'a.txt'))
+    picker.vm.$emit('select', new File(['b'], 'b.txt'))
+    await flushPromises()
+    finishFirst(okUpload('A'))
+    await flushPromises()
+    expect(http.mock.calls[0][1]?.signal?.aborted).toBe(true)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(JSON.parse(String(http.mock.calls[2][1]?.body)).upload_id).toBe('B')
+    expect(router.currentRoute.value.path).toBe('/jobs/job-a')
+  })
+
+  it('预检失败后在选文件区显示原因并禁止创建', async () => {
+    http.mockResolvedValue(response({ error: { code: 'TXT_INVALID_ENCODING', message: '请使用 UTF-8' } }, 422))
+    const { wrapper } = await setup(UploadView, '/jobs/new')
+    wrapper.getComponent(FilePicker).vm.$emit('select', new File(['a'], 'bad.txt'))
+    await flushPromises()
+    expect(wrapper.get('[role=alert]').text()).toContain('请使用 UTF-8')
+    expect(wrapper.get('form .primary').attributes('disabled')).toBeDefined()
+  })
+})
+
+describe('详情状态与轮询', () => {
+  it('完成一次查询后再轮询，离开时取消在途请求和定时器', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    http.mockResolvedValueOnce(response({ ...row, status: 'running' }))
+      .mockImplementationOnce(() => new Promise(() => {}))
+    const { wrapper } = await setup(DetailView, '/jobs/job-a')
+    await flushPromises()
+    expect(wrapper.text()).toContain('已翻译 3 / 9 段')
+    await vi.advanceTimersByTimeAsync(8000)
+    expect(http).toHaveBeenCalledTimes(2)
+    wrappers.pop()?.unmount()
+    expect(http.mock.calls[1][1]?.signal?.aborted).toBe(true)
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(http).toHaveBeenCalledTimes(2)
+  })
+
+  it('失败停止轮询，重试同一任务后恢复排队状态', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    http.mockResolvedValueOnce(response({ ...row, status: 'failed',
+      error: { message: '翻译超时', retryable: true, code: 'TRANSLATION_TIMEOUT' } }))
+      .mockResolvedValueOnce(response({ job_id: 'job-a', status: 'pending' }, 202))
+      .mockResolvedValueOnce(response({ ...row, status: 'pending' }))
+    const { wrapper } = await setup(DetailView, '/jobs/job-a')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(http).toHaveBeenCalledTimes(1)
+    await wrapper.get('button.primary').trigger('click')
+    await flushPromises()
+    expect(http.mock.calls[1][0]).toBe('/api/v1/jobs/job-a/retry')
+    expect(wrapper.text()).toContain('已重新排队')
+    expect(wrapper.text()).not.toContain('下载 EPUB')
+  })
+})
+
+it('预览按章分页，原译文按文本显示，翻页后聚焦章节标题', async () => {
+  const data = { chapters: [{ chapter_order: 1, title: 'First Light' }], chapter_order: 1,
+    page: 1, page_size: 50, total_paragraphs: 51,
+    paragraphs: [{ paragraph_order: 1, source_text: '<i>Harbor</i>', target_text: '港口' }] }
+  http.mockResolvedValueOnce(response(data)).mockResolvedValueOnce(response({ ...data, page: 2 }))
+  const parent = defineComponent({ components: { BilingualPreview }, template: '<BilingualPreview job-id="job-a" />' })
+  const wrapper = mount(parent, { attachTo: document.body })
+  wrappers.push(wrapper)
+  await flushPromises()
+  expect(wrapper.get('.pair p').text()).toBe('<i>Harbor</i>')
+  expect(wrapper.find('.pair i').exists()).toBe(false)
+  await wrapper.get('.pagination button:last-child').trigger('click')
+  await flushPromises()
+  expect(String(http.mock.calls[1][0])).toContain('page=2')
+  expect(document.activeElement).toBe(wrapper.get('h3').element)
+})
