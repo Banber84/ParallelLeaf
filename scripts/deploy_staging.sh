@@ -16,6 +16,23 @@ compose=(
 )
 
 "${compose[@]}" config --quiet
+
+# 通过标准输入接收限时下载链接，避免把链接放进进程参数。
+IFS= read -r download_url
+[[ "$download_url" == https://* ]]
+bundle_dir="$(mktemp -d "$deploy_root/.image-bundle.XXXXXX")"
+trap 'rm -rf "$bundle_dir"' EXIT
+printf 'url = "%s"\n' "$download_url" |
+  curl --config - --fail --silent --show-error --location --proto '=https' \
+    --connect-timeout 15 --max-time 1200 --output "$bundle_dir/images.zip"
+python3 - "$bundle_dir/images.zip" <<'PY' | docker image load
+import shutil
+import sys
+from zipfile import ZipFile
+
+with ZipFile(sys.argv[1]) as bundle, bundle.open("parallelleaf-images.tar.gz") as image:
+    shutil.copyfileobj(image, sys.stdout.buffer)
+PY
 docker image inspect "$STAGING_WEB_IMAGE" "$STAGING_BACKEND_IMAGE" "$STAGING_MYSQL_IMAGE" >/dev/null
 
 if "${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 180 &&
