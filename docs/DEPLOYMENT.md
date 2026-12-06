@@ -1,0 +1,44 @@
+# 单机 Docker Compose 部署
+
+本指南适用于安装了 Docker Engine 和 Compose v2 插件的单机环境。所有命令在仓库根目录执行。首次构建需要联网拉取镜像和锁文件中的依赖。根目录 `.env` 中的 `DEEPL_AUTH_KEY` 留空时，Worker 使用《The Harbor Notebook》的固定译文，适合先验证上传、预览和下载。
+
+## 首次启动
+
+1. 将[部署配置示例](../.env.example)复制到根目录，分别运行两次 `openssl rand -hex 32`，把两个结果填入 `MYSQL_ROOT_PASSWORD` 和 `MYSQL_PASSWORD`。MySQL 首次初始化数据卷时将使用这两个密码。后续轮换密码时需要同步修改数据库账号和部署配置。
+
+   ```bash
+   cp -n .env.example .env
+   chmod 600 .env
+   ```
+
+2. 校验配置并启动服务。Nginx 提供构建后的 Vue 页面，并把同源的 `/api/v1/` 请求转给 FastAPI。MySQL 接受业务账号连接后，`migrate` 执行编号 SQL。迁移成功后 API 和 Worker 才会启动。Worker 从 MySQL 认领任务，一次处理一本书。
+
+   ```bash
+   docker compose config --quiet
+   docker compose up -d --build
+   docker compose ps -a
+   ```
+
+3. 打开 [ParallelLeaf 本机入口](http://127.0.0.1:8080)。预期 `migrate` 以状态码 0 退出，`db` 和 `api` 显示 healthy，`worker` 和 `web` 保持运行。若迁移失败，运行 `docker compose logs db migrate` 查看原因，修复后重新执行启动命令。
+
+## 样书验收
+
+1. 注册账号，上传[英文 TXT 样书](../backend/tests/fixtures/harbor.txt)，预检通过后创建任务。刷新详情页，等任务成功后核对中英段落，分别下载并打开 EPUB 和 PDF。固定词典仅覆盖这本样书的正文。
+2. 执行 `docker compose down`，再执行 `docker compose up -d`。重新登录同一账号，确认原任务仍可预览和下载。MySQL 数据位于 `mysql-data` 卷，API 和 Worker 通过 `books` 卷共用 `/data/books`，其中保存原书和成品。两个卷都应保留，`down -v` 会删除这些数据。
+3. 若任务停留在排队状态，执行 `docker compose logs --tail=100 worker api` 检查数据库连接和 Worker 进程。运行中的任务意外中断后，Worker 会扫描过期租约；页面显示可重试时，从原任务发起重试。
+
+## 翻译其他电子书
+
+在根目录 `.env` 填写有效的 `DEEPL_AUTH_KEY`，并确保 Worker 可访问 DeepL。密钥只传给 Worker。整套服务已运行时，使用以下命令更新 Worker。清空密钥后再次更新即可切回样书模式。
+
+```bash
+docker compose config --quiet
+docker compose up -d --no-deps worker
+```
+
+## 访问地址与升级
+
+- **本机联调。** 默认仅在 `127.0.0.1:8080` 提供 HTTP。局域网演示时，将 `WEB_BIND` 改为服务器的局域网地址，`ALLOWED_ORIGIN` 填写浏览器实际访问的完整来源，例如 `http://192.168.1.20:8080`。修改端口时同步更新来源，不加末尾斜杠。
+- **公网 HTTPS。** 在主机的 HTTPS 反向代理上配置证书并转发到 `127.0.0.1:8080`。在 `.env` 设置 `ALLOWED_ORIGIN=https://实际域名` 和 `COOKIE_SECURE=true`，然后重新执行启动命令。MySQL、API 和 Worker 仅通过容器网络通信。
+- **宿主机连接 MySQL。** 在 [Compose 配置](../compose.yaml)的 `db` 服务中取消 `ports` 和下一行的注释，执行 `docker compose up -d --no-deps db`。客户端连接 `127.0.0.1:13306`，数据库和用户名均为 `parallel_leaf`，密码取根目录 `.env` 中的 `MYSQL_PASSWORD`。关闭映射时重新注释这两行并执行同一命令。
+- **升级。** 等待正在处理的任务结束，停止服务并成组备份数据库卷和书籍卷，保留对应的应用版本。切换到目标版本后，重新执行构建与启动命令，检查迁移日志，并用历史任务验证预览和下载。如果需要回退且旧代码与新库结构不兼容，使用升级前的版本和配套备份恢复。

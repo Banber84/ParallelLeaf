@@ -6,6 +6,7 @@ ParallelLeaf 是一个面向语言学习者的双语电子书生成工具，也�
 
 | 文档 | 内容 |
 | --- | --- |
+| [单机 Docker Compose 部署](docs/DEPLOYMENT.md) | 启动 Vue、API、Worker 和 MySQL，使用样书验收或接入 DeepL |
 | [交互原型与演示流程](docs/prototype/README.md) | 可直接在浏览器打开的响应式原型、示例成品和异常场景 |
 | [产品需求文档（PRD）](docs/PRD.md) | 课设验收范围、用户流程、功能需求和验收用例 |
 | [前端设计规划](docs/FRONTEND_PLAN.md) | 正式 Vue 页面的结构、布局、交互规则、接口分工和分阶段验收 |
@@ -32,7 +33,7 @@ ParallelLeaf 是一个面向语言学习者的双语电子书生成工具，也�
 
 ## 开发状态
 
-FastAPI 和独立 Worker 已通过 MySQL 交接任务。后端支持注册登录、文件预检、个人历史、双语预览和 EPUB、PDF 下载。服务重启后可继续查询原任务，失败任务可复用已有译文和可用成品。前端目前使用交互原型演示。
+FastAPI 和独立 Worker 已通过 MySQL 交接任务。后端支持注册登录、文件预检、个人历史、双语预览和 EPUB、PDF 下载。服务重启后可继续查询原任务，失败任务可复用已有译文和可用成品。Compose 构建并提供 `web/` 中的 Vue 前端。
 
 本地建库、迁移、启动及回归命令见[后端说明](backend/README.md)，实施范围和验收用例见[数据库功能规划](docs/DATABASE_PLAN.md)。
 
