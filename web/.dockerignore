@@ -1,0 +1,13 @@
+# @contributor Banber84
+**
+!package*.json
+!index.html
+!tsconfig.json
+!vite.config.ts
+!src/
+!src/**
+!public/
+!public/**
+!tests/
+!tests/**
+!nginx.conf
