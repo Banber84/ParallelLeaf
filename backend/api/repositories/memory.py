@@ -6,8 +6,10 @@
 """为 API 契约测试提供隔离的进程内记录。"""
 
 from datetime import datetime, timezone
-from threading import Lock
+from threading import Lock, RLock
 
+from api.recovery import RecoveryRecord
+from api.security import hash_password
 from api.errors import ApiError, ErrorCode
 from api.repositories.cursor import make_cursor, parse_cursor
 from api.repositories.interfaces import (
@@ -26,13 +28,15 @@ def _now() -> datetime:
 class MemoryUserRepository:
     """按用户名区分大小写存放账号的内存实现。"""
 
-    def __init__(self) -> None:
+    def __init__(self, lock, sessions, users_by_id) -> None:
+        self._lock = lock
+        self._sessions = sessions
+        self._recovery: dict[int, RecoveryRecord] = {}
         self._by_username: dict[str, UserRecord] = {}
-        self._by_id: dict[int, UserRecord] = {}
+        self._by_id = users_by_id
         self._next_id = 1
-        self._lock = Lock()
 
-    def create(self, username: str, password_hash: str) -> UserRecord:
+    def create(self, username: str, password_hash: str, answers_hash: str | None = None) -> UserRecord:
         with self._lock:
             if username in self._by_username:
                 raise ApiError(409, ErrorCode.USERNAME_TAKEN, "用户名已被注册。")
@@ -44,7 +48,21 @@ class MemoryUserRepository:
             self._next_id += 1
             self._by_username[username] = user
             self._by_id[user.id] = user
+            if answers_hash is not None:
+                self._recovery[user.id] = RecoveryRecord(answers_hash)
             return user
+
+    def reset_password(self, username, answers, new_password):
+        """在同一锁内验证答案、替换密码并撤销已有会话。"""
+        with self._lock:
+            user = self.get_by_username(username)
+            record = self._recovery.get(user.id) if user else None
+            if not record or not record.check(answers, _now()):
+                return False
+            updated = UserRecord(user.id, username, hash_password(new_password))
+            self._by_id[user.id] = self._by_username[username] = updated
+            self._sessions.revoke_user(user.id)
+            return True
 
     def get_by_username(self, username: str) -> UserRecord | None:
         return self._by_username.get(username)
@@ -56,14 +74,25 @@ class MemoryUserRepository:
 class MemorySessionRepository:
     """按令牌摘要存放会话的内存实现。"""
 
-    def __init__(self) -> None:
+    def __init__(self, lock, users_by_id) -> None:
+        self._users = users_by_id
         # token_hash -> (user_id, expires_at, revoked_at)
         self._sessions: dict[bytes, tuple[int, datetime, datetime | None]] = {}
-        self._lock = Lock()
+        self._lock = lock
 
-    def create(self, token_hash: bytes, user_id: int, expires_at: datetime) -> None:
+    def create(self, token_hash: bytes, user_id: int, expires_at: datetime, expected_hash: str) -> bool:
         with self._lock:
+            if self._users[user_id].password_hash != expected_hash:
+                return False
             self._sessions[token_hash] = (user_id, expires_at, None)
+            return True
+
+    def revoke_user(self, user_id: int) -> None:
+        """撤销指定账号在所有设备上的会话。"""
+        with self._lock:
+            for token, (owner, expiry, revoked) in self._sessions.items():
+                if owner == user_id and revoked is None:
+                    self._sessions[token] = (owner, expiry, _now())
 
     def find_user_id(self, token_hash: bytes) -> int | None:
         session = self._sessions.get(token_hash)
@@ -181,9 +210,13 @@ class MemoryJobRepository:
 
 def build_memory_repositories() -> Repositories:
     """构造进程内复用的内存仓库集合。"""
+    lock = RLock()
+    users_by_id: dict[int, UserRecord] = {}
+    sessions = MemorySessionRepository(lock, users_by_id)
+    users = MemoryUserRepository(lock, sessions, users_by_id)
     return Repositories(
-        users=MemoryUserRepository(),
-        sessions=MemorySessionRepository(),
+        users=users,
+        sessions=sessions,
         uploads=MemoryUploadRepository(),
         jobs=MemoryJobRepository(),
     )

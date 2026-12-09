@@ -71,6 +71,7 @@ class DatabaseTests(unittest.TestCase):
         self.start_api()
         self.client = self.client_device()
         self.credentials = {"username": "Reader_01", "password": "Sample123"}
+        self.answers = ["Book", "Place", "Hero"]
         self.auth(self.client, self.credentials)
         self.txt = (FIXTURES / "harbor.txt").read_bytes()
         self.mapping = json.loads((FIXTURES / "harbor-zh.json").read_bytes())
@@ -117,7 +118,7 @@ class DatabaseTests(unittest.TestCase):
     def auth(self, client, credentials):
         """注册并在指定设备登录。"""
         self.assertEqual(
-            client.post("auth/register", json=credentials).status_code, 201
+            client.post("auth/register", json={**credentials, "answers": self.answers}).status_code, 201
         )
         self.assertEqual(client.post("auth/login", json=credentials).status_code, 200)
 
@@ -152,7 +153,7 @@ class DatabaseTests(unittest.TestCase):
         other = self.client_device()
         self.auth(other, {**self.credentials, "username": "reader_01"})
         self.assertEqual(
-            self.client.post("auth/register", json=self.credentials).status_code, 409
+            self.client.post("auth/register", json={**self.credentials, "answers": self.answers}).status_code, 409
         )
         self.assertEqual(
             other.post(
@@ -418,6 +419,37 @@ class DatabaseTests(unittest.TestCase):
             self.client.get("jobs/" + job_id).json()["completed_paragraphs"], 1
         )
 
+    def test_password_recovery(self):
+        """持久化冷却能挡住并发重试，成功修改仅撤销本账号会话。"""
+        name = self.credentials["username"]
+        second = self.client_device()
+        self.assertEqual(second.post("auth/login", json=self.credentials).status_code, 200)
+        other = self.client_device()
+        self.auth(other, {**self.credentials, "username": "OtherUser"})
+        body = {"username": name, "new_password": "Recovered123", "answers": self.answers}
+        wrong = {**body, "answers": ["Wrong", "Place", "Hero"]}
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            replies = list(pool.map(lambda _: self.client.post("auth/reset-password", json=wrong), range(6)))
+        self.assertTrue(all(reply.status_code == 400 for reply in replies))
+        self.assertEqual(self.client.post("auth/reset-password", json=body).status_code, 400)
+        with transaction() as cur:
+            cur.execute("""SELECT user_id,answers_hash,failures,blocked_until FROM account_recovery r
+                           JOIN users u ON u.id=r.user_id WHERE u.username=%s""", (name,))
+            row = cur.fetchone()
+            self.assertEqual(row["failures"], 5)
+            self.assertIsNotNone(row["blocked_until"])
+            self.assertTrue(row["answers_hash"].startswith("$argon2id$"))
+            cur.execute("UPDATE account_recovery SET blocked_until=UTC_TIMESTAMP(6) WHERE user_id=%s",
+                        (row["user_id"],))
+        self.assertEqual(self.client.post("auth/reset-password", json=body).status_code, 204)
+        for device in (self.client, second):
+            self.assertEqual(device.get("auth/me").status_code, 401)
+        self.assertEqual(other.get("auth/me").status_code, 200)
+        self.assertEqual(self.client.post("auth/login", json=self.credentials).status_code, 401)
+        self.assertEqual(self.client.post("auth/login", json={
+            "username": name, "password": body["new_password"],
+        }).status_code, 200)
+
     def test_schema(self):
         """核对业务表、注释、章段唯一键和任务扫描所需的复合索引。"""
         with transaction() as cur:
@@ -429,6 +461,7 @@ class DatabaseTests(unittest.TestCase):
                 {
                     "users",
                     "user_sessions",
+                    "account_recovery",
                     "job_uploads",
                     "translation_jobs",
                     "job_chapters",

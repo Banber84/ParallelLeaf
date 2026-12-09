@@ -2,6 +2,18 @@
 import { locale } from "../composables/usePreferences"
 
 const english = {
+  "忘记密码？": "Forgot password?",
+  "找回密码": "Recover your account",
+  "安全问题": "Security questions",
+  "你最喜欢的一本书叫什么？": "What is the title of one of your favorite books?",
+  "你想去哪个虚构的地方？": "Which fictional place would you like to visit?",
+  "你最喜欢的故事角色叫什么？": "What is the name of one of your favorite characters?",
+  "请记住这三个答案，找回密码时须按原大小写填写。": "Remember all three answers. They are case-sensitive.",
+  "请输入用户名、注册时的三个答案和新密码。": "Enter your username, your three registration answers and a new password.",
+  "请填写全部三个答案。": "Enter all three answers.",
+  "新密码": "New password",
+  "重置密码": "Reset password",
+  "密码已重置，请使用新密码登录。": "Password reset. Sign in with your new password.",
   "设置": "Settings",
   "外观": "Appearance",
   "浅色": "Light",

@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from api.config import get_settings
 from api.deps import get_current_user, get_repositories
 from api.repositories.interfaces import Repositories, UserRecord
-from api.schemas.auth import LoginRequest, RegisterRequest, UserResponse
+from api.schemas.auth import LoginRequest, RegisterRequest, ResetPasswordRequest, UserResponse
 from api.services import auth_service
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -23,6 +23,15 @@ def register(
 ) -> UserResponse:
     """注册账号。"""
     return auth_service.register(payload, repos)
+
+
+@router.post("/reset-password", status_code=204)
+def reset_password(
+    payload: ResetPasswordRequest, repos: Repositories = Depends(get_repositories),
+) -> Response:
+    """按用户名和三个答案重设密码。"""
+    auth_service.reset_password(payload, repos)
+    return Response(status_code=204)
 
 
 @router.post("/login", response_model=UserResponse)

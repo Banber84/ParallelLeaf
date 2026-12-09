@@ -59,9 +59,10 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
             )
         )
         self.credentials = {"username": "Reader01", "password": "Sample123"}
+        self.answers = ["Book", "Place", "Hero"]
         for action, status in [("register", 201), ("login", 200)]:
             response = await self.client.post(
-                f"{PREFIX}/auth/{action}", json=self.credentials
+                f"{PREFIX}/auth/{action}", json={**self.credentials, "answers": self.answers} if action == "register" else self.credentials
             )
             self.assertEqual(response.status_code, status)
 
@@ -149,7 +150,7 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
         other = {**self.credentials, "username": "reader01"}
         self.check_equal(
             "注册仅大小写不同的用户名",
-            (await self.client.post(f"{PREFIX}/auth/register", json=other)).status_code,
+            (await self.client.post(f"{PREFIX}/auth/register", json={**other, "answers": self.answers})).status_code,
             201,
         )
         await self.client.post(f"{PREFIX}/auth/login", json=other)
@@ -175,7 +176,7 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
         for username in allowed:
             with self.subTest(username=username):
                 response = await self.client.post(
-                    f"{PREFIX}/auth/register", json={**self.credentials, "username": username}
+                    f"{PREFIX}/auth/register", json={**self.credentials, "username": username, "answers": self.answers}
                 )
                 self.assertEqual(response.status_code, 201)
                 self.assertEqual(response.json()["username"], username)
@@ -187,10 +188,34 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
                          " a", "a ", "a\n", "汉字", "a" * 65):
             with self.subTest(username=username):
                 response = await self.client.post(
-                    f"{PREFIX}/auth/register", json={**self.credentials, "username": username}
+                    f"{PREFIX}/auth/register", json={**self.credentials, "username": username, "answers": self.answers}
                 )
                 self.assertEqual(response.status_code, 422)
                 self.assertEqual(response.json()["error"]["code"], "INVALID_USERNAME")
+
+    async def test_recovery_requires_three_answers(self):
+        """注册必须设置三个非空答案，找回仅接受整组答案。"""
+        for answers in ([], ["a", "b"], ["a", " ", "c"], ["a", "b", "c", "d"]):
+            response = await self.client.post(f"{PREFIX}/auth/register", json={
+                "username": "NoAnswers", "password": "Valid123", "answers": answers,
+            })
+            self.assertEqual(response.status_code, 422)
+        endpoint = f"{PREFIX}/auth/reset-password"
+        body = {"username": self.credentials["username"], "new_password": "NewBook123",
+                "answers": self.answers}
+        failed = await self.client.post(endpoint, json={**body, "answers": ["Book", "Place", "hero"]})
+        unknown = await self.client.post(endpoint, json={**body, "username": "Nobody"})
+        self.assertEqual(failed.status_code, 400)
+        self.assertEqual(failed.json(), unknown.json())
+        self.assertEqual((await self.client.get(f"{PREFIX}/auth/me")).status_code, 200)
+        self.assertEqual((await self.client.post(endpoint, json={**body, "new_password": "weak"})).status_code, 422)
+        success = await self.client.post(endpoint, json={**body, "answers": ["  Book", "Place  ", "Hero"]})
+        self.assertEqual(success.status_code, 204)
+        self.assertEqual((await self.client.get(f"{PREFIX}/auth/me")).status_code, 401)
+        self.assertEqual((await self.client.post(f"{PREFIX}/auth/login", json=self.credentials)).status_code, 401)
+        self.assertEqual((await self.client.post(f"{PREFIX}/auth/login", json={
+            **self.credentials, "password": body["new_password"],
+        })).status_code, 200)
 
     async def test_legacy_username_login(self):
         """旧规则下注册的账号仍可按原用户名登录。"""

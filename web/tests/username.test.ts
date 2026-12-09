@@ -7,9 +7,10 @@ import { auth } from '../src/api/auth'
 
 afterEach(() => vi.restoreAllMocks())
 
-async function openForm(name: 'login' | 'register') {
+async function openForm(name: 'login' | 'register' | 'recover') {
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/login', name: 'login', component: AuthView },
+    { path: '/forgot-password', name: 'recover', component: AuthView },
     { path: '/register', name: 'register', component: AuthView },
     { path: '/settings', name: 'settings', component: { template: '<div />' } },
     { path: '/jobs', component: { template: '<div />' } },
@@ -17,7 +18,12 @@ async function openForm(name: 'login' | 'register') {
   await router.push({ name })
   const wrapper = mount(AuthView, { global: { plugins: [router] } })
   await wrapper.get('#password').setValue('Sample123')
-  if (name === 'register') await wrapper.get('#confirm-password').setValue('Sample123')
+  if (name === 'register') {
+    await wrapper.get('#confirm-password').setValue('Sample123')
+    for (const [index, answer] of ['Book', 'Place', 'Hero'].entries()) {
+      await wrapper.get('#answer-' + index).setValue(answer)
+    }
+  }
   return wrapper
 }
 
@@ -28,7 +34,7 @@ it.each(['a', 'reader', 'READER', 'Reader01', 'a_b', 'a-b', 'r@home', 'a!~', 'A'
     await form.get('#username').setValue(username)
     await form.get('form').trigger('submit')
     await flushPromises()
-    expect(register).toHaveBeenCalledWith(username, 'Sample123', expect.any(AbortSignal))
+    expect(register).toHaveBeenCalledWith(username, 'Sample123', ['Book', 'Place', 'Hero'], expect.any(AbortSignal))
   } finally { form.unmount() }
 })
 
@@ -50,6 +56,7 @@ it('旧用户名仍可按原样提交登录', async () => {
   const form = await openForm('login')
   try {
     expect(form.find('#confirm-password').exists()).toBe(false)
+    expect(form.get('.forgot-link').attributes('href')).toBe('/forgot-password')
     await form.get('#username').setValue('9Old_Name')
     await form.get('form').trigger('submit')
     await flushPromises()
@@ -80,6 +87,35 @@ it('确认密码必填，并按原样匹配当前密码后才提交注册', asyn
     await form.get('form').trigger('submit')
     await flushPromises()
     expect(register).toHaveBeenCalledTimes(1)
-    expect(register).toHaveBeenCalledWith('Reader', 'New123', expect.any(AbortSignal))
+    expect(register).toHaveBeenCalledWith('Reader', 'New123', ['Book', 'Place', 'Hero'], expect.any(AbortSignal))
+  } finally { form.unmount() }
+})
+
+it('注册时缺少任一答案会阻止提交', async () => {
+  const register = vi.spyOn(auth, 'register').mockResolvedValue()
+  const form = await openForm('register')
+  try {
+    await form.get('#username').setValue('Reader')
+    await form.get('#answer-2').setValue('  ')
+    await form.get('form').trigger('submit')
+    expect(form.find('#answer-error').exists()).toBe(true)
+    expect(register).not.toHaveBeenCalled()
+  } finally { form.unmount() }
+})
+
+it('找回页提交用户名、三道题答案和两次确认的新密码', async () => {
+  const reset = vi.spyOn(auth, 'resetPassword').mockResolvedValue()
+  const form = await openForm('recover')
+  try {
+    await form.get('#username').setValue('Reader')
+    for (const [index, answer] of ['Book', 'Place', 'Hero'].entries()) {
+      await form.get('#answer-' + index).setValue(answer)
+    }
+    await form.get('form').trigger('submit')
+    expect(reset).not.toHaveBeenCalled()
+    await form.get('#confirm-password').setValue('Sample123')
+    await form.get('form').trigger('submit')
+    await flushPromises()
+    expect(reset).toHaveBeenCalledWith('Reader', ['Book', 'Place', 'Hero'], 'Sample123', expect.any(AbortSignal))
   } finally { form.unmount() }
 })

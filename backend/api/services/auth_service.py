@@ -12,7 +12,8 @@ from fastapi import Response
 from api.config import Settings
 from api.errors import ApiError, ErrorCode
 from api.repositories.interfaces import Repositories
-from api.schemas.auth import LoginRequest, RegisterRequest, UserResponse
+from api.recovery import encode_answers
+from api.schemas.auth import LoginRequest, RegisterRequest, ResetPasswordRequest, UserResponse
 from api.security import (
     clear_session_cookie,
     generate_session_token,
@@ -28,7 +29,8 @@ def register(payload: RegisterRequest, repos: Repositories) -> UserResponse:
     """注册账号并返回用户信息，规则校验在写入前执行。"""
     validate_username(payload.username)
     validate_password(payload.password)
-    user = repos.users.create(payload.username, hash_password(payload.password))
+    user = repos.users.create(payload.username, hash_password(payload.password),
+                              hash_password(encode_answers(payload.answers)))
     return UserResponse(user_id=str(user.id), username=user.username)
 
 
@@ -46,9 +48,17 @@ def login(
     expires_at = datetime.now(timezone.utc) + timedelta(
         seconds=settings.cookie_max_age_seconds
     )
-    repos.sessions.create(hash_session_token(token), user.id, expires_at)
+    if not repos.sessions.create(hash_session_token(token), user.id, expires_at, user.password_hash):
+        raise ApiError(401, ErrorCode.INVALID_CREDENTIALS, "用户名或密码错误。")
     set_session_cookie(response, token, settings)
     return UserResponse(user_id=str(user.id), username=user.username)
+
+
+def reset_password(payload: ResetPasswordRequest, repos: Repositories) -> None:
+    """核对答题结果，成功时重设密码并撤销账号的已有会话。"""
+    validate_password(payload.new_password)
+    if not repos.users.reset_password(payload.username, encode_answers(payload.answers), payload.new_password):
+        raise ApiError(400, ErrorCode.RECOVERY_FAILED, "无法重置密码。请核对用户名和三个答案，或稍后再试。")
 
 
 def logout(

@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 class ErrorCode(StrEnum):
     """接口错误码，取值与架构详细设计的错误约定保持一致。"""
 
+    RECOVERY_FAILED = "RECOVERY_FAILED"
     INVALID_CREDENTIALS = "INVALID_CREDENTIALS"
     AUTH_REQUIRED = "AUTH_REQUIRED"
     ORIGIN_NOT_ALLOWED = "ORIGIN_NOT_ALLOWED"

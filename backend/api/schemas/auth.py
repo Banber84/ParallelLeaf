@@ -5,13 +5,29 @@
 
 """认证接口的请求与响应模型。"""
 
-from pydantic import BaseModel
+from typing import Annotated
+
+from pydantic import BaseModel, StringConstraints
+
+Answer = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
 
 
-class RegisterRequest(BaseModel):
-    """注册请求，用户名与密码规则由服务层校验。"""
+class RecoveryCredentials(BaseModel):
+    """按固定题序接收三个非空答案。"""
 
     username: str
+    answers: tuple[Answer, Answer, Answer]
+
+
+class ResetPasswordRequest(RecoveryCredentials):
+    """答案验证和新密码写入在同一次请求中完成。"""
+
+    new_password: str
+
+
+class RegisterRequest(RecoveryCredentials):
+    """注册请求，用户名与密码规则由服务层校验。"""
+
     password: str
 
 

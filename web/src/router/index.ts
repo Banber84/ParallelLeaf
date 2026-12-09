@@ -14,6 +14,7 @@ export const router = createRouter({
   routes: [
     { path: '/', redirect: '/jobs' },
     { path: '/login', name: 'login', component: AuthView, meta: { public: true, title: '登录' } },
+    { path: '/forgot-password', name: 'recover', component: AuthView, meta: { public: true, title: '找回密码' } },
     { path: '/register', name: 'register', component: AuthView, meta: { public: true, title: '注册' } },
     { path: '/settings', name: 'settings', component: SettingsView, meta: { shared: true, title: '设置' } },
     { path: '/jobs', component: HistoryView, meta: { title: '我的翻译' } },

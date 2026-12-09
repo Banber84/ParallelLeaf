@@ -11,6 +11,8 @@ from datetime import UTC
 from pymysql.err import IntegrityError
 
 from api.database import transaction
+from api.recovery import RecoveryRecord
+from api.security import hash_password
 from api.errors import ApiError, ErrorCode
 from api.repositories.cursor import make_cursor, parse_cursor
 from api.repositories.interfaces import (
@@ -25,7 +27,7 @@ from api.schemas.jobs import PreviewResponse
 class MySQLUsers:
     """按原始大小写查找账号，由唯一约束仲裁并发注册。"""
 
-    def create(self, username, password_hash):
+    def create(self, username, password_hash, answers_hash=None):
         """登记账号，将用户名冲突转换为注册错误。"""
         try:
             with transaction() as cur:
@@ -33,11 +35,40 @@ class MySQLUsers:
                     "INSERT INTO users(username,password_hash) VALUES (%s,%s)",
                     (username, password_hash),
                 )
-                return UserRecord(cur.lastrowid, username, password_hash)
+                user = UserRecord(cur.lastrowid, username, password_hash)
+                if answers_hash is not None:
+                    cur.execute("INSERT INTO account_recovery(user_id,answers_hash) VALUES (%s,%s)",
+                                (user.id, answers_hash))
+                return user
         except IntegrityError as exc:
             if exc.args[0] != 1062:
                 raise
             raise ApiError(409, ErrorCode.USERNAME_TAKEN, "用户名已被注册。") from exc
+
+    def reset_password(self, username, answers, new_password):
+        """锁定账号以串行验证，原子提交新密码、冷却状态和会话撤销。"""
+        with transaction() as cur:
+            cur.execute("SELECT id FROM users WHERE username=BINARY %s FOR UPDATE", (username,))
+            user = cur.fetchone()
+            if not user:
+                return False
+            user_id = user["id"]
+            cur.execute("""SELECT answers_hash,failures,blocked_until,UTC_TIMESTAMP(6) AS now
+                           FROM account_recovery WHERE user_id=%s FOR UPDATE""", (user_id,))
+            row = cur.fetchone()
+            if not row:
+                return False
+            now = row.pop("now")
+            record = RecoveryRecord(**row)
+            matched = record.check(answers, now)
+            cur.execute("UPDATE account_recovery SET failures=%s,blocked_until=%s WHERE user_id=%s",
+                        (record.failures, record.blocked_until, user_id))
+            if matched:
+                cur.execute("UPDATE users SET password_hash=%s WHERE id=%s",
+                            (hash_password(new_password), user_id))
+                cur.execute("""UPDATE user_sessions SET revoked_at=UTC_TIMESTAMP(6)
+                               WHERE user_id=%s AND revoked_at IS NULL""", (user_id,))
+            return matched
 
     def get_by_username(self, username):
         """精确匹配原始用户名，包括尾部空白。"""
@@ -62,13 +93,18 @@ class MySQLUsers:
 class MySQLSessions:
     """按会话摘要查找有效账号，在数据库时间下验证有效期。"""
 
-    def create(self, token_hash, user_id, expires_at):
+    def create(self, token_hash, user_id, expires_at, expected_hash):
         """为本次登录登记独立会话。"""
         with transaction() as cur:
+            cur.execute("SELECT password_hash FROM users WHERE id=%s FOR UPDATE", (user_id,))
+            row = cur.fetchone()
+            if not row or row["password_hash"] != expected_hash:
+                return False
             cur.execute(
                 "INSERT INTO user_sessions(token_hash,user_id,expires_at) VALUES (%s,%s,%s)",
                 (token_hash, user_id, expires_at),
             )
+            return True
 
     def find_user_id(self, token_hash):
         """只返回仍有效且未撤销的会话账号。"""

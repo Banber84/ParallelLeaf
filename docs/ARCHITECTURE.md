@@ -139,6 +139,7 @@ stateDiagram-v2
 
 ```mermaid
 erDiagram
+    USERS ||--o| ACCOUNT_RECOVERY : 配置
     USERS ||--o{ USER_SESSIONS : 创建
     USERS ||--o{ JOB_UPLOADS : 上传
     USERS ||--o{ TRANSLATION_JOBS : 拥有
@@ -156,6 +157,12 @@ erDiagram
         bigint id PK
         varchar username UK
         varchar password_hash
+    }
+    ACCOUNT_RECOVERY {
+        bigint user_id PK, FK
+        varchar answers_hash
+        tinyint failures
+        datetime blocked_until
     }
     USER_SESSIONS {
         binary token_hash PK
@@ -207,6 +214,7 @@ erDiagram
 | 表 | 字段与默认值 | 写入者及更新时间 |
 | --- | --- | --- |
 | `users` 账号 | `id BIGINT UNSIGNED`，`username VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin`，`password_hash VARCHAR(255)`，`created_at DATETIME(6)`。用户名按原始大小写写入唯一列。 | FastAPI 在注册时写入。 |
+| `account_recovery` 找回资料 | `user_id BIGINT UNSIGNED` 主键及外键、`answers_hash VARCHAR(255)` 均无默认值。`failures TINYINT UNSIGNED` 默认 0。`blocked_until DATETIME(6)` 可空，默认 NULL。 | 注册时与账号一起创建。找回时更新次数与冷却时间。 |
 | `user_sessions` 登录会话 | `token_hash BINARY(32)`，`user_id BIGINT UNSIGNED`，`created_at`、`expires_at`、`revoked_at`。`revoked_at` 可空，空值表示尚未撤销。 | FastAPI 登录时创建，退出时撤销。 |
 | `job_uploads` 已预检上传 | `id CHAR(36)`，`user_id BIGINT UNSIGNED`，`original_filename VARCHAR(255)`，`source_storage_key VARCHAR(255)`，`input_format VARCHAR(4)`，`size_bytes BIGINT UNSIGNED`，`created_at`，`expires_at`。`expires_at` 用于限制首次创建任务的时间。 | FastAPI 在检查通过且原书保存后创建。清理过程移除已到期且未使用的上传。 |
 | `translation_jobs` 翻译任务 | `id CHAR(36)`，`user_id BIGINT UNSIGNED`，`upload_id CHAR(36)`，`book_title VARCHAR(255)` 可空，`source_lang`、`target_lang` 为 `VARCHAR(16)`。 | FastAPI 使用通过预检的上传 ID 创建，Worker 解析后可补写 `book_title`。 |
@@ -216,7 +224,7 @@ erDiagram
 | `job_artifacts` 导出成品 | `job_id CHAR(36)`，`format VARCHAR(4)`，`storage_key VARCHAR(255)`，`size_bytes BIGINT UNSIGNED`，`created_at DATETIME(6)`。 | Worker 完成文件校验后登记，重建同一格式时更新该记录。 |
 | `schema_migrations` 迁移记录 | `name VARCHAR(128)` 主键，`checksum CHAR(64)`，`applied_at DATETIME(6)` 默认当前时间。三列均不可空。 | 迁移入口在每个编号 SQL 全部执行后登记文件名及 SHA-256，再次执行时核对摘要。 |
 
-原书允许上传 20 MiB 的 TXT。为支持超过 16 MiB 的单段，原译文字段使用 `LONGTEXT`。所有业务表与列的默认值和注释见[首版迁移](../backend/migrations/001_initial.sql)。数据库连接按 UTC 写入，创建时间默认当前时间，任务更新时间随更新自动写入。
+原书允许上传 20 MiB 的 TXT。为支持超过 16 MiB 的单段，原译文字段使用 `LONGTEXT`。业务表与列的默认值和注释见[首版迁移](../backend/migrations/001_initial.sql)和[账号找回迁移](../backend/migrations/002_account_recovery.sql)。数据库连接按 UTC 写入，创建时间默认当前时间，任务更新时间随更新自动写入。
 
 ### 约束和索引
 
@@ -248,7 +256,7 @@ erDiagram
 
 注册页在浏览器内核对两次密码输入，匹配后提交用户名和密码。Vue 在提交前提示格式问题，FastAPI 在写入前执行相同校验。已有账号继续使用原用户名登录。登录按原始大小写查询用户名，并使用原始密码验证哈希。注册接口捕获数据库用户名唯一约束冲突，返回 `409 USERNAME_TAKEN`。
 
-邮箱绑定、邮箱归属验证和经由已验证邮箱重置密码安排在后续开发。
+安全问题顺序固定为喜欢的书、想去的虚构地点、喜欢的故事角色。每项答案去除首尾空白后长 1–128 个字符，保留大小写。服务端把有序答案编码为 JSON 数组，使用 Argon2id 随机加盐保存整组摘要。按账号加锁验证，连续五次失败后冷却十五分钟。用户名未知、旧账号未设题、答案错误和冷却中均返回相同错误。重置成功时在同一事务中更新密码、清空失败计数并撤销此账号已有会话。旧账号继续用原密码登录。
 
 ### 会话与授权
 
@@ -260,7 +268,8 @@ erDiagram
 
 | 方法与路径 | 请求 | 成功响应 |
 | --- | --- | --- |
-| `POST /auth/register` | JSON `username`、`password`。 | `201`，`{user_id, username}`。注册后可使用该账号登录。 |
+| `POST /auth/register` | JSON `username`、`password`、`answers`（固定题序的三个字符串）。 | `201`，`{user_id, username}`。注册后可使用该账号登录。 |
+| `POST /auth/reset-password` | JSON `username`、`answers`、`new_password`。 | 成功返回 `204`，找回失败返回 `400 RECOVERY_FAILED`。 |
 | `POST /auth/login` | JSON `username`、`password`。 | `200`，`{user_id, username}`，设置会话 Cookie。 |
 | `POST /auth/logout` | 当前会话 Cookie。 | `204`，撤销当前会话并清除 Cookie。 |
 | `GET /auth/me` | 当前会话 Cookie。 | `200`，`{user_id, username}`。用于页面恢复登录状态。 |

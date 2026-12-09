@@ -178,6 +178,10 @@ select { min-width: 0; max-width: 100%; padding: 7px; color: var(--ink); backgro
 .connection-page { width: min(90%, 560px); margin: 12vh auto; }
 .connection-page h1, .connection-page p { margin: 20px 0; }
 [data-theme="dark"] .still-life { background: radial-gradient(ellipse at 60% 37%, #4c5744, #3a493b 44%, #293d33); }
+.recovery-questions { margin: 20px 0; padding: 12px 16px 16px; border: 1px solid var(--line); border-radius: 6px; min-width: 0; }
+.recovery-questions legend { padding-inline: 4px; font-weight: 600; }
+.recovery-questions .field input { width: 100%; }
+.forgot-link { display: inline-block; margin-top: 12px; }
 .auth-actions, .settings-link, .settings-return { display: flex; align-items: center; gap: 7px; }
 .auth-actions { gap: clamp(12px, 3vw, 32px); }
 .settings-link, .settings-return { font-size: .9rem; text-decoration: none; }
