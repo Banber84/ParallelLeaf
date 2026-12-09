@@ -45,9 +45,11 @@ docker compose up -d --no-deps worker
 
 ## 测试环境自动部署
 
-[Deploy staging 工作流](../.github/workflows/deploy-staging.yml)在 `develop` 的推送通过 CI 后准备同一提交的 Web、后端和 MySQL 8.4 镜像，再通过 SSH 更新测试主机。服务器使用限时 HTTPS 链接下载镜像包。将工作流合入 GitHub 默认分支后，`workflow_run` 才会触发。推送给测试环境的提交也需要带有对应的 Compose 配置和部署脚本。
+[Deploy staging 工作流](../.github/workflows/deploy-staging.yml)在 `develop` 的推送通过 CI 后构建同一提交的 Web 和后端镜像，再通过 SSH 更新测试主机。服务器使用限时 HTTPS 链接下载应用镜像包，并复用本地的 MySQL 8.4 镜像。GitHub 从默认分支读取 `workflow_run` 的工作流定义。推送给测试环境的提交也需要带有对应的 Compose 配置和部署脚本。
 
 1. 在目标 Linux 主机准备 Docker、Compose v2.24.4 或更新版本、Python 3、Bash、tar 和 curl，并确认主机能访问 GitHub Actions 的产物下载地址。创建部署账号和独立的测试目录，账号应能通过 SSH 登录、写入目录并操作 Docker。在目录中按[部署配置示例](../.env.example)建立 `.env`，填写两组测试数据库密码。如与其他环境共用主机，选择未被占用的 `WEB_PORT`。公网 HTTPS 沿用上文反向代理配置。
+
+   首次部署前，在测试主机拉取或导入经过验证的 MySQL 8.4 镜像，并打上 `parallelleaf-staging-mysql:8.4-staging` 标签。数据库版本升级时，在备份后准备新镜像并更新测试环境的 `STAGING_MYSQL_IMAGE`。
 2. 在 GitHub 仓库的 Settings → Environments 创建 `staging` 环境，添加下列变量和密钥。将专用部署公钥加入目标账号的 `authorized_keys`，从可信渠道获取并核对服务器主机公钥。
 
    | 类别 | 名称 | 用途 |
@@ -56,10 +58,11 @@ docker compose up -d --no-deps worker
    | 变量 | `STAGING_SSH_PORT` | SSH 端口，默认 `22`。 |
    | 变量 | `STAGING_DIRECTORY` | 部署目录的绝对路径，例如 `/srv/parallelleaf-staging`。该目录存放服务器自己的 `.env`。 |
    | 变量 | `STAGING_URL` | 在测试主机上可访问的站点来源，例如 `http://127.0.0.1:8080`。应与 `.env` 的 `ALLOWED_ORIGIN` 一致。启用安全 Cookie 时使用实际 HTTPS 地址。 |
+   | 变量 | `STAGING_MYSQL_IMAGE` | 已加载到测试主机的 MySQL 镜像引用。默认使用 `parallelleaf-staging-mysql:8.4-staging`。 |
    | 变量 | `STAGING_KNOWN_HOSTS` | 通过可信渠道验证过的 SSH `known_hosts` 记录。非标准端口使用对应的 `[主机]:端口` 记录。 |
    | 密钥 | `STAGING_SSH_KEY` | 对应部署公钥的专用私钥，供 Actions 非交互登录。 |
 
    构建默认面向 `linux/amd64`。ARM64 主机在仓库级 Actions Variables 中设置 `STAGING_PLATFORM=linux/arm64`。如果主机只能从局域网访问，在局域网内为此部署作业配置专用的自托管 runner，并在仓库级变量 `STAGING_DEPLOY_RUNNER` 指定其标签。该 runner 需能使用 Docker、Bash、tar、gzip、SSH 客户端和 GitHub CLI，也需能访问构建所用的镜像仓库和依赖源。
-3. 推送或合入一项改动到 `develop`，在 GitHub Actions 查看 CI 和 Deploy staging。Runner 用提交 SHA 标记镜像，并将压缩镜像保存为保留一天的 Actions 产物。服务器下载并用 `docker image load` 导入后，以本地镜像执行 Compose 更新。
+3. 推送或合入一项改动到 `develop`，在 GitHub Actions 查看 CI 和 Deploy staging。Runner 用提交 SHA 标记两个应用镜像，并将压缩镜像保存为保留一天的 Actions 产物。工作流先检查测试主机上已加载 MySQL 镜像，再下载和导入应用镜像并执行 Compose 更新。
 
 [测试环境 Compose 配置](../compose.staging.yaml)使用独立项目名 `parallelleaf-staging` 和相应的数据卷，关闭 MySQL 的宿主机端口映射，Worker 使用固定译文。每次部署通过 Web 入口注册新验收账号、创建一条样书任务，并验证双语预览和两个下载文件。这些记录保存在测试数据库。成功部署的提交 SHA 记录在服务器部署目录的 `.deployed-sha`。启动或验收失败时，Actions 输出 Compose 状态和服务日志，数据库迁移后的回退仍需按上节的兼容性和备份要求处理。

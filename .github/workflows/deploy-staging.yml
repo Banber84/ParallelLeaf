@@ -50,13 +50,11 @@ jobs:
               --label "org.opencontainers.image.revision=$RELEASE_SHA" \
               "$component"
           done
-          docker pull --platform "$TARGET_PLATFORM" mysql:8.4
-          docker tag mysql:8.4 "parallelleaf-staging-mysql:$RELEASE_SHA"
       - name: 打包镜像
         shell: bash
         run: |
           docker image save "parallelleaf-staging-web:$RELEASE_SHA" \
-            "parallelleaf-staging-backend:$RELEASE_SHA" "parallelleaf-staging-mysql:$RELEASE_SHA" |
+            "parallelleaf-staging-backend:$RELEASE_SHA" |
             gzip -1 > "$RUNNER_TEMP/parallelleaf-images.tar.gz"
       - name: 保存部署镜像包
         id: image_bundle
@@ -77,6 +75,7 @@ jobs:
           STAGING_SSH_USER: ${{ vars.STAGING_SSH_USER }}
           STAGING_DIRECTORY: ${{ vars.STAGING_DIRECTORY }}
           STAGING_URL: ${{ vars.STAGING_URL }}
+          STAGING_MYSQL_IMAGE: ${{ vars.STAGING_MYSQL_IMAGE || 'parallelleaf-staging-mysql:8.4-staging' }}
           STAGING_KNOWN_HOSTS: ${{ vars.STAGING_KNOWN_HOSTS }}
           STAGING_SSH_KEY: ${{ secrets.STAGING_SSH_KEY }}
         run: |
@@ -109,6 +108,9 @@ jobs:
             -- "$STAGING_SSH_HOST"
           )
 
+          printf -v mysql_check 'docker image inspect %q >/dev/null' "$STAGING_MYSQL_IMAGE"
+          "${ssh_command[@]}" "$mysql_check"
+
           release_dir="${STAGING_DIRECTORY%/}/releases/$RELEASE_SHA"
           tar -cf - compose.yaml compose.staging.yaml scripts/deploy_staging.sh \
             scripts/smoke_staging.py backend/tests/fixtures/harbor.txt |
@@ -116,10 +118,9 @@ jobs:
 
           web_image="parallelleaf-staging-web:$RELEASE_SHA"
           backend_image="parallelleaf-staging-backend:$RELEASE_SHA"
-          mysql_image="parallelleaf-staging-mysql:$RELEASE_SHA"
           printf -v remote_command 'bash %q %q %q %q %q %q' \
             "$release_dir/scripts/deploy_staging.sh" "$STAGING_DIRECTORY" "$STAGING_URL" \
-            "$web_image" "$backend_image" "$mysql_image"
+            "$web_image" "$backend_image" "$STAGING_MYSQL_IMAGE"
 
           # 只把限时下载链接交给服务器，GitHub 令牌留在 runner 上。
           download_url="$(curl --fail --silent --show-error --max-time 15 \
