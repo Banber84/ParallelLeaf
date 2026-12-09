@@ -18,8 +18,16 @@ const { user } = useSession()
 const registeredUsername: string = window.history.state?.registeredUsername || ''
 const username = ref(registeredUsername)
 const password = ref('')
+const confirmation = ref('')
+const checkConfirmation = ref(false)
+const confirmationError = computed(() => {
+  if (!registering.value || !checkConfirmation.value) return ''
+  if (!confirmation.value) return t('请再次输入密码。')
+  return confirmation.value === password.value ? '' : t('两次输入的密码不一致。')
+})
 const nameInput = ref<HTMLInputElement>()
 const passwordInput = ref<HTMLInputElement>()
+const confirmationInput = ref<HTMLInputElement>()
 const nameError = ref('')
 const passwordError = ref('')
 const formError = ref('')
@@ -32,6 +40,7 @@ async function focusError() {
   await nextTick()
   if (nameError.value) nameInput.value?.focus()
   else if (passwordError.value) passwordInput.value?.focus()
+  else if (confirmationError.value) confirmationInput.value?.focus()
 }
 async function submit() {
   if (busy.value) return
@@ -39,6 +48,7 @@ async function submit() {
   passwordError.value = password.value ? '' : t('请输入密码。')
   formError.value = ''
   if (registering.value) {
+    checkConfirmation.value = true
     if (!/^[A-Za-z][!-~]{0,63}$/.test(username.value)) {
       nameError.value = t('用户名须以英文字母开头，长度为 1–64 个字符，可使用英文字母、数字和半角符号，不能包含空格。')
     }
@@ -46,7 +56,7 @@ async function submit() {
       passwordError.value = t('密码需同时包含大写字母、小写字母和数字。')
     }
   }
-  if (nameError.value || passwordError.value) { await focusError(); return }
+  if (nameError.value || passwordError.value || confirmationError.value) { await focusError(); return }
   busy.value = true
   try {
     if (registering.value) {
@@ -107,6 +117,13 @@ async function submit() {
           </div>
           <p v-if="passwordError" id="password-error" class="error" role="alert">{{ passwordError }}</p>
           <p v-else-if="registering" id="password-hint" class="hint">{{ t('须包含大写字母、小写字母和数字。') }}</p>
+          <template v-if="registering">
+            <label for="confirm-password">{{ t('确认密码') }}</label>
+            <div class="field"><LockKeyhole /><input id="confirm-password" ref="confirmationInput" v-model="confirmation"
+              type="password" autocomplete="new-password" required :aria-invalid="!!confirmationError"
+              :aria-describedby="confirmationError ? 'confirmation-error' : undefined" /></div>
+            <p v-if="confirmationError" id="confirmation-error" class="error" role="alert">{{ confirmationError }}</p>
+          </template>
           <p v-if="formError" class="error" role="alert">{{ formError }}</p>
           <button class="primary auth-submit" :disabled="busy">{{ busy ? t('正在提交…') : registering ? t('注册账号') : t('登录') }}<ArrowRight :size="18" /></button>
         </form>
