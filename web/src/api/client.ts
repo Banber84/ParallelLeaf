@@ -19,7 +19,7 @@ export async function request(path: string, options: RequestInit = {}) {
   if (response.ok) return response
   const body = await response.json().catch(() => null)
   const code = body?.error?.code ?? ''
-  if (response.status === 401 && code === 'AUTH_REQUIRED' && path !== '/auth/me' && !options.signal?.aborted) {
+  if (response.status === 401 && code === 'AUTH_REQUIRED' && (path !== '/auth/me' || options.method === 'DELETE') && !options.signal?.aborted) {
     window.dispatchEvent(new Event('session-expired'))
   }
   throw new ApiError(response.status, code, body?.error?.message ?? '请求未完成，请稍后重试。')

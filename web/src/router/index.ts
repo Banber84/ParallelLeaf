@@ -3,6 +3,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { useSession } from '../composables/useSession'
 import { watchEffect } from 'vue'
 import { t, type Message } from '../i18n/messages'
+import AccountView from '../views/AccountView.vue'
 import SettingsView from '../views/SettingsView.vue'
 import AuthView from '../views/AuthView.vue'
 import HistoryView from '../views/HistoryView.vue'
@@ -16,6 +17,7 @@ export const router = createRouter({
     { path: '/login', name: 'login', component: AuthView, meta: { public: true, title: '登录' } },
     { path: '/forgot-password', name: 'recover', component: AuthView, meta: { public: true, title: '找回密码' } },
     { path: '/register', name: 'register', component: AuthView, meta: { public: true, title: '注册' } },
+    { path: '/account', name: 'account', component: AccountView, meta: { title: '账号管理' } },
     { path: '/settings', name: 'settings', component: SettingsView, meta: { shared: true, title: '设置' } },
     { path: '/jobs', component: HistoryView, meta: { title: '我的翻译' } },
     { path: '/jobs/new', component: UploadView, meta: { title: '新建任务' } },
@@ -26,7 +28,7 @@ export const router = createRouter({
 })
 
 export function returnTarget(value: unknown) {
-  return typeof value === 'string' && /^\/jobs(?:\/[\w-]+)?$/.test(value) ? value : '/jobs'
+  return typeof value === 'string' && (value === '/account' || /^\/jobs(?:\/[\w-]+)?$/.test(value)) ? value : '/jobs'
 }
 router.beforeEach(async to => {
   const { user, restore, restoreError } = useSession()

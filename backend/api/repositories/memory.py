@@ -5,14 +5,16 @@
 
 """为 API 契约测试提供隔离的进程内记录。"""
 
+from dataclasses import replace
 from datetime import datetime, timezone
 from threading import Lock, RLock
 
 from api.recovery import RecoveryRecord
-from api.security import hash_password
+from api.security import hash_password, verify_password
 from api.errors import ApiError, ErrorCode
 from api.repositories.cursor import make_cursor, parse_cursor
 from api.repositories.interfaces import (
+    DeletedAccountFiles,
     JobRecord,
     Repositories,
     UploadRecord,
@@ -28,9 +30,11 @@ def _now() -> datetime:
 class MemoryUserRepository:
     """按用户名区分大小写存放账号的内存实现。"""
 
-    def __init__(self, lock, sessions, users_by_id) -> None:
+    def __init__(self, lock, sessions, users_by_id, uploads, jobs) -> None:
         self._lock = lock
         self._sessions = sessions
+        self._uploads = uploads
+        self._jobs = jobs
         self._recovery: dict[int, RecoveryRecord] = {}
         self._by_username: dict[str, UserRecord] = {}
         self._by_id = users_by_id
@@ -52,17 +56,38 @@ class MemoryUserRepository:
                 self._recovery[user.id] = RecoveryRecord(answers_hash)
             return user
 
-    def reset_password(self, username, answers, new_password):
+    def reset_password(self, username, answers, new_password, expected_user_id=None):
         """在同一锁内验证答案、替换密码并撤销已有会话。"""
         with self._lock:
             user = self.get_by_username(username)
             record = self._recovery.get(user.id) if user else None
-            if not record or not record.check(answers, _now()):
+            if not record or (expected_user_id is not None and user.id != expected_user_id) or not record.check(answers, _now()):
                 return False
-            updated = UserRecord(user.id, username, hash_password(new_password))
+            updated = replace(user, password_hash=hash_password(new_password))
             self._by_id[user.id] = self._by_username[username] = updated
             self._sessions.revoke_user(user.id)
             return True
+
+    def update_profile(self, user_id, nickname, bio):
+        """替换当前账号的个人资料。"""
+        with self._lock:
+            user = self.get_by_id(user_id)
+            if not user:
+                raise ApiError(401, ErrorCode.AUTH_REQUIRED, "请先登录。")
+            self._by_id[user_id] = self._by_username[user.username] = replace(user, nickname=nickname, bio=bio)
+
+    def delete_account(self, user_id, password):
+        """验证当前密码，再移除账号及关联记录。"""
+        with self._lock:
+            user = self.get_by_id(user_id)
+            if not user or not verify_password(password, user.password_hash):
+                raise ApiError(400, ErrorCode.INVALID_CURRENT_PASSWORD, "当前密码不正确。")
+            job_ids = self._jobs.remove_user(user_id)
+            keys = self._uploads.remove_user(user_id)
+            self._sessions.remove_user(user_id)
+            self._recovery.pop(user_id, None)
+            del self._by_id[user_id], self._by_username[user.username]
+            return DeletedAccountFiles(keys, job_ids)
 
     def get_by_username(self, username: str) -> UserRecord | None:
         return self._by_username.get(username)
@@ -82,10 +107,15 @@ class MemorySessionRepository:
 
     def create(self, token_hash: bytes, user_id: int, expires_at: datetime, expected_hash: str) -> bool:
         with self._lock:
-            if self._users[user_id].password_hash != expected_hash:
+            if user_id not in self._users or self._users[user_id].password_hash != expected_hash:
                 return False
             self._sessions[token_hash] = (user_id, expires_at, None)
             return True
+
+    def remove_user(self, user_id):
+        """清除该账号的全部会话。"""
+        with self._lock:
+            self._sessions = {k: v for k, v in self._sessions.items() if v[0] != user_id}
 
     def revoke_user(self, user_id: int) -> None:
         """撤销指定账号在所有设备上的会话。"""
@@ -119,6 +149,14 @@ class MemoryUploadRepository:
         self._uploads: dict[str, UploadRecord] = {}
         self._lock = Lock()
 
+    def remove_user(self, user_id):
+        """移除本人的上传并返回原书存储键。"""
+        with self._lock:
+            uploads = [u for u in self._uploads.values() if u.user_id == user_id]
+            for upload in uploads:
+                del self._uploads[upload.id]
+            return [u.source_storage_key for u in uploads]
+
     def create(self, upload: UploadRecord) -> None:
         with self._lock:
             self._uploads[upload.id] = upload
@@ -137,6 +175,14 @@ class MemoryJobRepository:
         self._jobs: dict[str, JobRecord] = {}
         self._by_upload: dict[tuple[int, str], JobRecord] = {}
         self._lock = Lock()
+
+    def remove_user(self, user_id):
+        """移除本人的任务和上传索引。"""
+        with self._lock:
+            jobs = [job for job in self._jobs.values() if job.user_id == user_id]
+            for job in jobs:
+                del self._jobs[job.id], self._by_upload[(user_id, job.upload_id)]
+            return [job.id for job in jobs]
 
     def create_once(
         self, candidate: JobRecord, expires_at: datetime
@@ -213,10 +259,12 @@ def build_memory_repositories() -> Repositories:
     lock = RLock()
     users_by_id: dict[int, UserRecord] = {}
     sessions = MemorySessionRepository(lock, users_by_id)
-    users = MemoryUserRepository(lock, sessions, users_by_id)
+    uploads = MemoryUploadRepository()
+    jobs = MemoryJobRepository()
+    users = MemoryUserRepository(lock, sessions, users_by_id, uploads, jobs)
     return Repositories(
         users=users,
         sessions=sessions,
-        uploads=MemoryUploadRepository(),
-        jobs=MemoryJobRepository(),
+        uploads=uploads,
+        jobs=jobs,
     )

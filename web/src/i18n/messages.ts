@@ -2,6 +2,19 @@
 import { locale } from "../composables/usePreferences"
 
 const english = {
+  "账号管理": "Account management",
+  "个人资料": "Profile",
+  "昵称": "Display name",
+  "个人简介": "Bio",
+  "保存资料": "Save profile",
+  "个人资料已保存。": "Profile saved.",
+  "修改密码": "Change password",
+  "请按注册时的大小写回答三个问题。修改成功后，所有设备均需重新登录。": "Answer all three questions using the same capitalization as at registration. After changing your password, sign in again on each device.",
+  "注销账号": "Delete account",
+  "注销会永久删除你的个人资料、翻译任务、原书和成品，所有设备都会退出登录。": "Deleting your account permanently removes your profile, translations, source books and downloads, and signs you out on every device.",
+  "当前密码": "Current password",
+  "永久注销账号": "Permanently delete account",
+  "账号已注销。": "Your account has been deleted.",
   "忘记密码？": "Forgot password?",
   "找回密码": "Recover your account",
   "安全问题": "Security questions",

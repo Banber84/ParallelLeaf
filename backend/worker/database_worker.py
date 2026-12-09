@@ -125,13 +125,18 @@ def publish(claim, rows, existing):
             export_pdf(staging, bodies)
         validate_artifact(staging, fmt)
         staging.replace(path)
-        queue.register_artifact(
-            claim,
-            fmt,
-            path.relative_to(root).as_posix(),
-            path.stat().st_size,
-            fmt == "pdf",
-        )
+        try:
+            queue.register_artifact(
+                claim,
+                fmt,
+                path.relative_to(root).as_posix(),
+                path.stat().st_size,
+                fmt == "pdf",
+            )
+        except queue.LeaseLost:
+            # 账号可能在导出期间注销，此文件尚未登记。
+            path.unlink(missing_ok=True)
+            raise
 
 
 def run_claim(claim, translate):

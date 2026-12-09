@@ -36,7 +36,7 @@ FastAPI 将账号、会话、预检记录和个人任务保存在 MySQL 8.4。�
 
 5. 打开 [API 调试页面](http://127.0.0.1:8000/docs)，注册并登录，上传[英文 TXT 样书](tests/fixtures/harbor.txt)。将返回的 `upload_id` 提交到 `POST /api/v1/jobs`。首次受理返回 `202`，重复提交返回 `200` 和原任务 ID。任务成功后，用同一会话访问预览和两个下载接口。
 
-升级时先执行 `uv run --locked python -m migrate` 应用 `002_account_recovery.sql`，再启动新版 API 和前端。旧账号保留原密码及任务。新版注册请求需要额外传入三个答案，登录请求仍使用用户名和密码。
+升级时先执行 `uv run --locked python -m migrate` 依次应用 `002_account_recovery.sql` 和 `003_account_profiles.sql`，再启动新版 API 和前端。旧账号保留原密码及任务，首次编辑前昵称和个人简介均为空。新版注册请求需要额外传入三个答案，登录请求仍使用用户名和密码。
 
 ## 运行配置
 

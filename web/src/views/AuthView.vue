@@ -6,7 +6,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ArrowRight, ArrowUpRight, Eye, EyeOff, LockKeyhole, Settings, UserRound } from '@lucide/vue'
 import BrandMark from '../components/BrandMark.vue'
 import BookSample from '../components/BookSample.vue'
-import { auth, type RecoveryAnswers } from '../api/auth'
+import { auth, recoveryQuestions, type RecoveryAnswers } from '../api/auth'
 import { ApiError, errorText } from '../api/client'
 import { useSession } from '../composables/useSession'
 import { returnTarget } from '../router'
@@ -18,12 +18,12 @@ const recovering = computed(() => route.name === 'recover')
 const settingPassword = computed(() => registering.value || recovering.value)
 const heading = computed(() => recovering.value ? t('找回密码') : registering.value ? t('创建账号') : t('登录书房'))
 const action = computed(() => recovering.value ? t('重置密码') : registering.value ? t('注册账号') : t('登录'))
-const questions = ['你最喜欢的一本书叫什么？', '你想去哪个虚构的地方？', '你最喜欢的故事角色叫什么？'] as const
 const answers = ref<RecoveryAnswers>(['', '', ''])
 const missingAnswer = computed(() => answers.value.findIndex(answer => !answer.trim()))
 const answerInputs = ref<HTMLInputElement[]>([])
 const { user } = useSession()
 const registeredUsername: string = window.history.state?.registeredUsername || ''
+const deleted = window.history.state?.accountDeleted === true
 const resetUsername: string = window.history.state?.resetUsername || ''
 const username = ref(registeredUsername || resetUsername)
 const password = ref('')
@@ -110,6 +110,7 @@ async function submit() {
         <div class="heading-rule" aria-hidden="true"></div>
         <h1>{{ heading }}</h1>
         <p class="intro">{{ recovering ? t('请输入用户名、注册时的三个答案和新密码。') : registering ? t('保存你的翻译任务，在不同设备上继续阅读。') : t('上传英文电子书，阅读属于你的双语版本。') }}</p>
+        <p v-if="deleted && !settingPassword" class="notice" role="status">{{ t('账号已注销。') }}</p>
         <p v-if="registeredUsername && !settingPassword" class="notice" role="status">{{ t('注册成功，请输入密码登录。') }}</p>
         <p v-if="resetUsername && !settingPassword" class="notice" role="status">{{ t('密码已重置，请使用新密码登录。') }}</p>
         <form novalidate @submit.prevent="submit">
@@ -122,7 +123,7 @@ async function submit() {
           <fieldset v-if="settingPassword" class="recovery-questions">
             <legend>{{ t('安全问题') }}</legend>
             <small v-if="registering">{{ t('请记住这三个答案，找回密码时须按原大小写填写。') }}</small>
-            <div v-for="(question, index) in questions" :key="question">
+            <div v-for="(question, index) in recoveryQuestions" :key="question">
               <label :for="'answer-' + index">{{ t(question) }}</label>
               <div class="field"><input :id="'answer-' + index" ref="answerInputs" v-model="answers[index]"
                 type="password" autocomplete="off" maxlength="128" required

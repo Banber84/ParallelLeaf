@@ -3,7 +3,7 @@
 import { t } from './i18n/messages'
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { LibraryBig, Plus, Settings, LogOut, ChevronDown } from '@lucide/vue'
+import { LibraryBig, Plus, Settings, LogOut } from '@lucide/vue'
 import { auth } from './api/auth'
 import { errorText } from './api/client'
 import BrandMark from './components/BrandMark.vue'
@@ -50,10 +50,13 @@ async function reconnect() {
         <RouterLink to="/settings" :class="{ selected: route.meta.shared }"><Settings />{{ t('设置') }}</RouterLink>
       </nav>
       <div class="account">
-        <details><summary><span class="avatar">{{ user.username.slice(0, 1) }}</span>
-          <span class="account-name">{{ user.username }}</span><ChevronDown :size="16" /></summary>
-          <button :disabled="busy" @click="logout"><LogOut :size="16" />{{ t('退出登录') }}</button>
-        </details>
+        <RouterLink to="/account" class="account-link" :aria-label="t('账号管理')" :title="t('账号管理')">
+          <span class="avatar">{{ Array.from(user.nickname || user.username)[0] }}</span>
+          <span class="account-name">{{ user.nickname || user.username }}</span>
+        </RouterLink>
+        <button type="button" :disabled="busy" :aria-label="t('退出登录')" :title="t('退出登录')" @click="logout">
+          <LogOut :size="18" aria-hidden="true" />
+        </button>
         <p v-if="message" role="alert">{{ message }}</p>
       </div>
     </aside>

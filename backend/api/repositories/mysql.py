@@ -12,16 +12,23 @@ from pymysql.err import IntegrityError
 
 from api.database import transaction
 from api.recovery import RecoveryRecord
-from api.security import hash_password
+from api.security import hash_password, verify_password
 from api.errors import ApiError, ErrorCode
 from api.repositories.cursor import make_cursor, parse_cursor
 from api.repositories.interfaces import (
+    DeletedAccountFiles,
     JobRecord,
     Repositories,
     UploadRecord,
     UserRecord,
 )
 from api.schemas.jobs import PreviewResponse
+
+
+_USER_SELECT = """
+    SELECT u.id,u.username,u.password_hash,COALESCE(p.nickname,'') AS nickname,
+           COALESCE(p.bio,'') AS bio FROM users u LEFT JOIN account_profiles p ON p.user_id=u.id
+"""
 
 
 class MySQLUsers:
@@ -45,12 +52,12 @@ class MySQLUsers:
                 raise
             raise ApiError(409, ErrorCode.USERNAME_TAKEN, "用户名已被注册。") from exc
 
-    def reset_password(self, username, answers, new_password):
+    def reset_password(self, username, answers, new_password, expected_user_id=None):
         """锁定账号以串行验证，原子提交新密码、冷却状态和会话撤销。"""
         with transaction() as cur:
             cur.execute("SELECT id FROM users WHERE username=BINARY %s FOR UPDATE", (username,))
             user = cur.fetchone()
-            if not user:
+            if not user or (expected_user_id is not None and user["id"] != expected_user_id):
                 return False
             user_id = user["id"]
             cur.execute("""SELECT answers_hash,failures,blocked_until,UTC_TIMESTAMP(6) AS now
@@ -70,11 +77,42 @@ class MySQLUsers:
                                WHERE user_id=%s AND revoked_at IS NULL""", (user_id,))
             return matched
 
+    def update_profile(self, user_id, nickname, bio):
+        """锁定当前账号，首次保存时建立资料记录。"""
+        with transaction() as cur:
+            cur.execute("SELECT id FROM users WHERE id=%s FOR UPDATE", (user_id,))
+            if not cur.fetchone():
+                raise ApiError(401, ErrorCode.AUTH_REQUIRED, "请先登录。")
+            cur.execute("""INSERT INTO account_profiles(user_id,nickname,bio) VALUES (%s,%s,%s)
+                           ON DUPLICATE KEY UPDATE nickname=%s,bio=%s""",
+                        (user_id, nickname, bio, nickname, bio))
+
+    def delete_account(self, user_id, password):
+        """校验当前密码，在事务内删除本人的记录并返回待清理的文件键。"""
+        with transaction() as cur:
+            cur.execute("SELECT password_hash FROM users WHERE id=%s FOR UPDATE", (user_id,))
+            row = cur.fetchone()
+            if not row or not verify_password(password, row["password_hash"]):
+                raise ApiError(400, ErrorCode.INVALID_CURRENT_PASSWORD, "当前密码不正确。")
+            cur.execute("SELECT source_storage_key FROM job_uploads WHERE user_id=%s FOR UPDATE", (user_id,))
+            keys = [row["source_storage_key"] for row in cur.fetchall()]
+            cur.execute("SELECT id FROM translation_jobs WHERE user_id=%s FOR UPDATE", (user_id,))
+            job_ids = [row["id"] for row in cur.fetchall()]
+            cur.execute("""DELETE p FROM job_paragraphs p JOIN job_chapters c ON p.chapter_id=c.id
+                           JOIN translation_jobs j ON c.job_id=j.id WHERE j.user_id=%s""", (user_id,))
+            for table in ("job_chapters", "job_artifacts"):
+                cur.execute(f"DELETE c FROM {table} c JOIN translation_jobs j ON c.job_id=j.id WHERE j.user_id=%s",
+                            (user_id,))
+            for table in ("translation_jobs", "job_uploads", "user_sessions", "account_recovery"):
+                cur.execute(f"DELETE FROM {table} WHERE user_id=%s", (user_id,))
+            cur.execute("DELETE FROM users WHERE id=%s", (user_id,))
+        return DeletedAccountFiles(keys, job_ids)
+
     def get_by_username(self, username):
         """精确匹配原始用户名，包括尾部空白。"""
         with transaction() as cur:
             cur.execute(
-                "SELECT id,username,password_hash FROM users WHERE username=BINARY %s",
+                _USER_SELECT + "WHERE u.username=BINARY %s",
                 (username,),
             )
             row = cur.fetchone()
@@ -84,7 +122,7 @@ class MySQLUsers:
         """按内部账号编号读取登录身份。"""
         with transaction() as cur:
             cur.execute(
-                "SELECT id,username,password_hash FROM users WHERE id=%s", (user_id,)
+                _USER_SELECT + "WHERE u.id=%s", (user_id,)
             )
             row = cur.fetchone()
             return UserRecord(**row) if row else None
@@ -180,6 +218,9 @@ class MySQLJobs:
     def create_once(self, candidate, expires_at):
         """锁定本人上传并重新读取到期时间，重复确认返回已有任务。"""
         with transaction() as cur:
+            cur.execute("SELECT id FROM users WHERE id=%s FOR SHARE", (candidate.user_id,))
+            if not cur.fetchone():
+                raise ApiError(401, ErrorCode.AUTH_REQUIRED, "请先登录。")
             cur.execute(
                 """SELECT expires_at FROM job_uploads WHERE id=%s AND user_id=%s FOR UPDATE""",
                 (candidate.upload_id, candidate.user_id),

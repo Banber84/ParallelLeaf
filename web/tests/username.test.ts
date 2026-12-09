@@ -52,7 +52,7 @@ it('数字或符号开头、空白、全角符号和超长的用户名在提交�
 })
 
 it('旧用户名仍可按原样提交登录', async () => {
-  const login = vi.spyOn(auth, 'login').mockResolvedValue({ userId: '1', username: '9Old_Name' })
+  const login = vi.spyOn(auth, 'login').mockResolvedValue({ userId: '1', username: '9Old_Name', nickname: '', bio: '' })
   const form = await openForm('login')
   try {
     expect(form.find('#confirm-password').exists()).toBe(false)

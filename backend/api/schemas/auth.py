@@ -38,8 +38,30 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class ProfileRequest(BaseModel):
+    """个人资料允许留空，保存前去除首尾空白。"""
+
+    nickname: Annotated[str, StringConstraints(strip_whitespace=True, max_length=64)]
+    bio: Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)]
+
+
+class ChangePasswordRequest(BaseModel):
+    """当前账号使用注册时的三个答案更改密码。"""
+
+    answers: tuple[Answer, Answer, Answer]
+    new_password: str
+
+
+class DeleteAccountRequest(BaseModel):
+    """注销前再次验证当前密码。"""
+
+    password: str
+
+
 class UserResponse(BaseModel):
     """当前用户或登录成功响应，账号 ID 用十进制字符串表示。"""
 
     user_id: str
     username: str
+    nickname: str = ""
+    bio: str = ""

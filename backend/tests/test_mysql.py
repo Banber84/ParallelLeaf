@@ -450,6 +450,55 @@ class DatabaseTests(unittest.TestCase):
             "username": name, "password": body["new_password"],
         }).status_code, 200)
 
+    def test_account_management(self):
+        """跨设备验证资料、改密、密码确认注销和文件归属。"""
+        guest = self.client_device()
+        peer = self.client_device()
+        other = self.client_device()
+        other_credentials = {**self.credentials, "username": "OtherReader"}
+        self.auth(other, other_credentials)
+        peer.post("auth/login", json=self.credentials).raise_for_status()
+        profile = {"nickname": "  北叶  ", "bio": "喜欢双语阅读。"}
+        self.assertEqual(guest.put("auth/me/profile", json=profile).status_code, 401)
+        self.assertEqual(self.client.put("auth/me/profile", json={**profile, "bio": "x" * 301}).status_code, 422)
+        self.client.put("auth/me/profile", json=profile).raise_for_status()
+        self.assertEqual(peer.get("auth/me").json()["nickname"], "北叶")
+        self.assertEqual(other.get("auth/me").json()["bio"], "")
+        account_id = peer.get("auth/me").json()["user_id"]
+        body = {"answers": self.answers, "new_password": "Page123", "username": other_credentials["username"]}
+        self.assertEqual(self.client.post("auth/me/password", json={**body, "answers": ["X"] * 3}).status_code, 400)
+        self.assertEqual(peer.get("auth/me").status_code, 200)
+        self.assertEqual(self.client.post("auth/me/password", json=body).status_code, 204)
+        self.assertEqual(peer.get("auth/me").status_code, 401)
+        self.assertEqual(self.client.post("auth/login", json=self.credentials).status_code, 401)
+        credentials = {**self.credentials, "password": body["new_password"]}
+        self.assertEqual(self.client.post("auth/login", json=credentials).json()["bio"], profile["bio"])
+        peer.post("auth/login", json=credentials).raise_for_status()
+        job_id = self.create(self.upload("book.txt", self.txt)).json()["job_id"]
+        self.process_once()
+        self.upload("unused.txt", self.txt)
+        other_upload = other.post("job-uploads", files={"file": ("other.txt", self.txt)}).json()["upload_id"]
+        other_job = other.post("jobs", json={"upload_id": other_upload}).json()["job_id"]
+        upload_dir = self.root / "uploads" / account_id
+        artifact_dir = self.root / "artifacts" / job_id
+        self.assertTrue(list(artifact_dir.rglob("*.epub")))
+        self.assertTrue(list(artifact_dir.rglob("*.pdf")))
+        self.assertEqual(self.client.request("DELETE", "auth/me", json={"password": "wrong"}).json()
+                         ["error"]["code"], "INVALID_CURRENT_PASSWORD")
+        self.assertEqual(peer.get("jobs/" + job_id).status_code, 200)
+        self.assertTrue(list(upload_dir.glob("*.txt")))
+        self.assertEqual(self.client.request("DELETE", "auth/me", json={"password": credentials["password"]}).status_code, 204)
+        self.assertFalse(artifact_dir.exists())
+        self.assertFalse(list(upload_dir.glob("*.txt")))
+        self.assertEqual(peer.get("auth/me").status_code, 401)
+        self.assertEqual(self.client.post("auth/login", json=credentials).status_code, 401)
+        self.assertEqual(other.get("jobs/" + other_job).status_code, 200)
+        self.assertTrue(list(self.root.rglob(other_upload + ".txt")))
+        self.auth(self.client, self.credentials)
+        self.assertNotEqual(self.client.get("auth/me").json()["user_id"], account_id)
+        self.assertEqual(self.client.get("auth/me").json()["nickname"], "")
+        self.assertEqual(self.client.get("jobs").json()["items"], [])
+
     def test_schema(self):
         """核对业务表、注释、章段唯一键和任务扫描所需的复合索引。"""
         with transaction() as cur:
@@ -462,6 +511,7 @@ class DatabaseTests(unittest.TestCase):
                     "users",
                     "user_sessions",
                     "account_recovery",
+                    "account_profiles",
                     "job_uploads",
                     "translation_jobs",
                     "job_chapters",

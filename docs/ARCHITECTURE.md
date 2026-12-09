@@ -139,6 +139,7 @@ stateDiagram-v2
 
 ```mermaid
 erDiagram
+    USERS ||--o| ACCOUNT_PROFILES : 填写
     USERS ||--o| ACCOUNT_RECOVERY : 配置
     USERS ||--o{ USER_SESSIONS : 创建
     USERS ||--o{ JOB_UPLOADS : 上传
@@ -157,6 +158,11 @@ erDiagram
         bigint id PK
         varchar username UK
         varchar password_hash
+    }
+    ACCOUNT_PROFILES {
+        bigint user_id PK, FK
+        varchar nickname
+        varchar bio
     }
     ACCOUNT_RECOVERY {
         bigint user_id PK, FK
@@ -214,6 +220,7 @@ erDiagram
 | 表 | 字段与默认值 | 写入者及更新时间 |
 | --- | --- | --- |
 | `users` 账号 | `id BIGINT UNSIGNED`，`username VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin`，`password_hash VARCHAR(255)`，`created_at DATETIME(6)`。用户名按原始大小写写入唯一列。 | FastAPI 在注册时写入。 |
+| `account_profiles` 个人资料 | `user_id BIGINT UNSIGNED` 主键及外键，无默认值。`nickname VARCHAR(64)` 和 `bio VARCHAR(300)` 默认空字符串。三列均不可空。 | 首次保存时创建，随后按账号覆盖。尚未保存资料的账号读取为空字符串，注销时级联删除。 |
 | `account_recovery` 找回资料 | `user_id BIGINT UNSIGNED` 主键及外键、`answers_hash VARCHAR(255)` 均无默认值。`failures TINYINT UNSIGNED` 默认 0。`blocked_until DATETIME(6)` 可空，默认 NULL。 | 注册时与账号一起创建。找回时更新次数与冷却时间。 |
 | `user_sessions` 登录会话 | `token_hash BINARY(32)`，`user_id BIGINT UNSIGNED`，`created_at`、`expires_at`、`revoked_at`。`revoked_at` 可空，空值表示尚未撤销。 | FastAPI 登录时创建，退出时撤销。 |
 | `job_uploads` 已预检上传 | `id CHAR(36)`，`user_id BIGINT UNSIGNED`，`original_filename VARCHAR(255)`，`source_storage_key VARCHAR(255)`，`input_format VARCHAR(4)`，`size_bytes BIGINT UNSIGNED`，`created_at`，`expires_at`。`expires_at` 用于限制首次创建任务的时间。 | FastAPI 在检查通过且原书保存后创建。清理过程移除已到期且未使用的上传。 |
@@ -224,7 +231,7 @@ erDiagram
 | `job_artifacts` 导出成品 | `job_id CHAR(36)`，`format VARCHAR(4)`，`storage_key VARCHAR(255)`，`size_bytes BIGINT UNSIGNED`，`created_at DATETIME(6)`。 | Worker 完成文件校验后登记，重建同一格式时更新该记录。 |
 | `schema_migrations` 迁移记录 | `name VARCHAR(128)` 主键，`checksum CHAR(64)`，`applied_at DATETIME(6)` 默认当前时间。三列均不可空。 | 迁移入口在每个编号 SQL 全部执行后登记文件名及 SHA-256，再次执行时核对摘要。 |
 
-原书允许上传 20 MiB 的 TXT。为支持超过 16 MiB 的单段，原译文字段使用 `LONGTEXT`。业务表与列的默认值和注释见[首版迁移](../backend/migrations/001_initial.sql)和[账号找回迁移](../backend/migrations/002_account_recovery.sql)。数据库连接按 UTC 写入，创建时间默认当前时间，任务更新时间随更新自动写入。
+原书允许上传 20 MiB 的 TXT。为支持超过 16 MiB 的单段，原译文字段使用 `LONGTEXT`。业务表与列的默认值和注释见[首版迁移](../backend/migrations/001_initial.sql)、[账号找回迁移](../backend/migrations/002_account_recovery.sql)和[个人资料迁移](../backend/migrations/003_account_profiles.sql)。数据库连接按 UTC 写入，创建时间默认当前时间，任务更新时间随更新自动写入。
 
 ### 约束和索引
 
@@ -258,6 +265,8 @@ erDiagram
 
 安全问题顺序固定为喜欢的书、想去的虚构地点、喜欢的故事角色。每项答案去除首尾空白后长 1–128 个字符，保留大小写。服务端把有序答案编码为 JSON 数组，使用 Argon2id 随机加盐保存整组摘要。按账号加锁验证，连续五次失败后冷却十五分钟。用户名未知、旧账号未设题、答案错误和冷却中均返回相同错误。重置成功时在同一事务中更新密码、清空失败计数并撤销此账号已有会话。旧账号继续用原密码登录。
 
+注销时锁定当前账号并核对密码，在同一事务中移除个人资料、安全问题摘要、会话、上传和任务及其章段与成品记录。事务提交后清理原书文件及本人各任务的成品目录。进程中断或磁盘异常遗留的文件由已有的停写巡检清理。
+
 ### 会话与授权
 
 - 登录成功后返回 `pl_session` Cookie，生产环境设置 `HttpOnly`、`Secure`、`SameSite=Lax` 和 `Path=/`。Cookie 保存随机会话令牌，数据库仅保存令牌的 SHA-256 摘要。密码字段保存 Argon2id 哈希。
@@ -268,11 +277,14 @@ erDiagram
 
 | 方法与路径 | 请求 | 成功响应 |
 | --- | --- | --- |
-| `POST /auth/register` | JSON `username`、`password`、`answers`（固定题序的三个字符串）。 | `201`，`{user_id, username}`。注册后可使用该账号登录。 |
+| `POST /auth/register` | JSON `username`、`password`、`answers`（固定题序的三个字符串）。 | `201`，`{user_id, username, nickname, bio}`。注册后可使用该账号登录。 |
 | `POST /auth/reset-password` | JSON `username`、`answers`、`new_password`。 | 成功返回 `204`，找回失败返回 `400 RECOVERY_FAILED`。 |
-| `POST /auth/login` | JSON `username`、`password`。 | `200`，`{user_id, username}`，设置会话 Cookie。 |
+| `POST /auth/login` | JSON `username`、`password`。 | `200`，`{user_id, username, nickname, bio}`，设置会话 Cookie。 |
+| `PUT /auth/me/profile` | 当前会话，JSON `nickname`、`bio`。 | `200`，返回更新后的用户信息。两个字段去除首尾空白，可传空串清除。 |
+| `POST /auth/me/password` | 当前会话，JSON `answers`、`new_password`。 | `204`，撤销全部会话并清除当前 Cookie。与找回密码共用失败次数和冷却时间。 |
+| `DELETE /auth/me` | 当前会话，JSON `password`。 | `204`，永久删除本人账号并清除 Cookie。密码错误返回 `400 INVALID_CURRENT_PASSWORD`。 |
 | `POST /auth/logout` | 当前会话 Cookie。 | `204`，撤销当前会话并清除 Cookie。 |
-| `GET /auth/me` | 当前会话 Cookie。 | `200`，`{user_id, username}`。用于页面恢复登录状态。 |
+| `GET /auth/me` | 当前会话 Cookie。 | `200`，`{user_id, username, nickname, bio}`。用于页面恢复登录状态。 |
 | `POST /job-uploads` | `multipart/form-data`，字段为 `file`。 | `201`，`{upload_id, original_filename, input_format, expires_at}`。 |
 | `POST /jobs` | JSON `upload_id`、`source_lang=en`、`target_lang=zh`。 | 首次返回 `202` 和 `pending`。重复使用同一上传返回 `200` 和原任务的当前状态。两者均返回 `{job_id, status}`。 |
 | `GET /jobs` | 可选 `cursor`、`limit`。 | `200`，`{items, next_cursor}`。每项含 `job_id`、`display_title`、`source_lang`、`target_lang`、`created_at` 和 `status`。 |

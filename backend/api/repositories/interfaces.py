@@ -19,6 +19,16 @@ class UserRecord:
     id: int
     username: str
     password_hash: str
+    nickname: str = ""
+    bio: str = ""
+
+
+@dataclass
+class DeletedAccountFiles:
+    """注销事务成功后可移除的原书和任务成品目录。"""
+
+    upload_keys: list[str]
+    job_ids: list[str]
 
 
 @dataclass
@@ -59,7 +69,11 @@ class UserRepository(Protocol):
 
     def create(self, username: str, password_hash: str, answers_hash: str | None = None) -> UserRecord: ...
 
-    def reset_password(self, username: str, answers: str, new_password: str) -> bool: ...
+    def reset_password(self, username: str, answers: str, new_password: str, expected_user_id: int | None = None) -> bool: ...
+
+    def update_profile(self, user_id: int, nickname: str, bio: str) -> None: ...
+
+    def delete_account(self, user_id: int, password: str) -> DeletedAccountFiles: ...
 
     def get_by_username(self, username: str) -> UserRecord | None: ...
 
