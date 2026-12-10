@@ -17,14 +17,35 @@ from ebooklib import epub
 type BilingualChapters = list[tuple[str, list[tuple[str, str]]]]
 
 
+EPUB_STYLES = """
+.pair { margin: 0 0 1em; }
+.pair p { margin: 0; overflow-wrap: break-word; }
+.pair .translation { margin-top: 0.35em; }
+.short { page-break-inside: avoid; break-inside: avoid; }
+@supports (grid-template-columns: repeat(auto-fit, minmax(min(100%, 18em), 1fr))) {
+    .pair {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 18em), 1fr));
+        gap: 0.35em 1.5em;
+        align-items: start;
+    }
+    .pair .translation { margin-top: 0; }
+}
+"""
+
+
 def bilingual_body(title: str, pairs: Iterable[tuple[str, str]]) -> str:
     """将有序原译文对渲染为 EPUB 章节正文。"""
     blocks = [f"<h1>{escape(title)}</h1>"]
     for source, target in pairs:
+        # 只为短对话请求整对分页，长段留给阅读器随字号和页高拆分。
+        group = "pair short" if len(source) <= 180 and len(target) <= 90 else "pair"
         blocks.extend(
             [
-                f'<p lang="en">{escape(source)}</p>',
-                f'<p lang="zh-Hans" class="translation">{escape(target)}</p>',
+                f'<div class="{group}">',
+                f'<p lang="en" xml:lang="en">{escape(source)}</p>',
+                f'<p lang="zh-Hans" xml:lang="zh-Hans" class="translation">{escape(target)}</p>',
+                "</div>",
             ]
         )
     return "\n".join(blocks)
@@ -37,12 +58,20 @@ def export_epub(path: Path, title: str, bodies: BilingualChapters, identifier: s
     book.set_title(title)
     book.set_language("en")
     book.add_metadata("DC", "language", "zh-Hans")
+    stylesheet = epub.EpubItem(
+        uid="parallel-text-css",
+        file_name="styles/parallel.css",
+        media_type="text/css",
+        content=EPUB_STYLES.encode("utf-8"),
+    )
+    book.add_item(stylesheet)
     chapters = []
     for index, (name, pairs) in enumerate(bodies, 1):
         chapter = epub.EpubHtml(
             title=name, file_name=f"chapter-{index}.xhtml", lang="en"
         )
         chapter.content = bilingual_body(name, pairs)
+        chapter.add_item(stylesheet)
         book.add_item(chapter)
         chapters.append(chapter)
     book.toc = chapters
