@@ -398,7 +398,8 @@ class DatabaseTests(unittest.TestCase):
             pairs = self.client.get(path + "/preview").json()["paragraphs"]
             self.assertEqual(
                 [p["target_text"] for p in pairs],
-                ["译" + short, "".join("译" + part for part in pieces(long))],
+                ["译" + short, "".join(("译" if any(c.isalpha() for c in part) else "") + part
+                                     for part in pieces(long))],
             )
 
     def test_large_paragraph(self):

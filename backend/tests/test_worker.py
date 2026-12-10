@@ -20,7 +20,7 @@ from filelock import FileLock
 from worker.exporters import bilingual_body
 from worker.parsers import parse_book
 from worker.pipeline import run_book
-from worker.translation import batches, deepl_translator, pieces
+from worker.translation import batches, deepl_translator, pieces, translate_filtered
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -236,6 +236,16 @@ class WorkerTests(unittest.TestCase):
             client.return_value.translate_text.assert_called_once_with(
                 ["Hello"], source_lang="EN", target_lang="ZH-HANS"
             )
+
+    def test_filtered_translation(self):
+        """混排保留外文、符号与原顺序，纯非英文段落不发请求。"""
+        translate = Mock(return_value=["咖啡馆", "第 12 步"])
+        result = translate_filtered(["Café 中文🙂 Step 12", "中文 42", "—"], translate)
+        self.assertEqual(result, ["咖啡馆 中文🙂 第 12 步", "中文 42", "—"])
+        translate.assert_called_once_with(["Café", "Step 12"])
+        translate.reset_mock()
+        self.assertEqual(translate_filtered(["雨。", "123"], translate), ["雨。", "123"])
+        translate.assert_not_called()
 
     def test_long_pdf(self):
         """长段跨页与连续英文字符换行"""

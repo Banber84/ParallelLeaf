@@ -27,6 +27,7 @@ from worker.translation import (
     batches,
     deepl_translator,
     fixture_translator,
+    translate_filtered,
     pieces,
 )
 
@@ -65,11 +66,7 @@ def translate_pending(claim, rows, translate):
             queue.save_translations(claim, ready)
         for batch in batches(waiting):
             queue.renew(claim)
-            values = translate(batch)
-            if len(values) != len(batch) or not all(
-                isinstance(v, str) and v.strip() for v in values
-            ):
-                raise ValueError("翻译服务返回的条数不符或译文为空。")
+            values = translate_filtered(batch, translate)
             cache.update(zip(batch, values, strict=True))
             ready = []
             for part in batch:

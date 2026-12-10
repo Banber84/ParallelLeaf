@@ -6,7 +6,9 @@
 """将英文段落组成有界批次，通过 DeepL 或离线样书词典取得译文。"""
 
 import json
+import unicodedata
 from collections.abc import Iterable, Iterator
+from itertools import groupby
 
 import deepl
 
@@ -54,6 +56,45 @@ def batches(texts: Iterable[str]) -> Iterator[list[str]]:
         size += cost
     if batch:
         yield batch
+
+
+def _english_char(char: str) -> bool:
+    """识别拉丁字母、组合重音和英文行文常用的标点与空白。"""
+    return (
+        (char.isascii() and char.isprintable())
+        or char.isspace()
+        or unicodedata.name(char, "").startswith("LATIN ")
+        or unicodedata.combining(char) != 0
+        or char in "‘’“”–—…"
+    )
+
+
+def translate_filtered(texts, translate):
+    """仅提交含拉丁字母的片段，按原位置拼回跳过的字符。"""
+    layouts = []
+    translations = {}
+    for text in texts:
+        layout = []
+        for eligible, chars in groupby(text, _english_char):
+            span = "".join(chars)
+            if eligible and any(c.isalpha() for c in span):
+                core = span.strip()
+                translations[core] = None
+                layout.extend((span[:len(span) - len(span.lstrip())], core,
+                               span[len(span.rstrip()):]))
+            else:
+                layout.append(span)
+        layouts.append(layout)
+    for batch in batches(translations):
+        values = translate(batch)
+        if (
+            not isinstance(values, list)
+            or len(values) != len(batch)
+            or not all(isinstance(v, str) and v.strip() for v in values)
+        ):
+            raise ValueError("翻译服务返回的条数不符或译文为空。")
+        translations.update(zip(batch, values, strict=True))
+    return ["".join(translations.get(span, span) for span in layout) for layout in layouts]
 
 
 def deepl_translator(key: str):
