@@ -62,6 +62,17 @@ def get_detail(
     return job_service.get_detail(job_id, user, repos)
 
 
+@router.delete("/jobs/{job_id}", status_code=204, response_class=Response)
+def delete_job(
+    job_id: str,
+    user: UserRecord = Depends(get_current_user),
+    repos: Repositories = Depends(get_repositories),
+) -> Response:
+    """永久删除本人的单条任务、原书和成品。"""
+    job_service.delete_job(job_id, user, repos)
+    return Response(status_code=204)
+
+
 @router.get("/jobs/{job_id}/preview", response_model=PreviewResponse)
 def preview(
     job_id: str,

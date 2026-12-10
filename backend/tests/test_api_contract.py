@@ -117,6 +117,24 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
             (404, "UPLOAD_NOT_FOUND"),
         )
 
+    async def test_delete_job(self):
+        """删除任务后原上传失效，重新上传相同内容可创建新任务。"""
+        upload = await self.new_upload()
+        created = await self.client.post(f"{PREFIX}/jobs", json={"upload_id": upload})
+        job_id = created.json()["job_id"]
+        path = f"{PREFIX}/jobs/{job_id}"
+        forbidden = await self.client.delete(path, headers={"Origin": "https://other.test"})
+        self.check_equal("跨来源删除被拒绝", forbidden.status_code, 403)
+        deleted = await self.client.delete(path)
+        self.check_equal("删除排队任务", (deleted.status_code, deleted.content), (204, b""))
+        self.check_equal("已删除任务再次删除", (await self.client.delete(path)).status_code, 404)
+        self.check_equal("原书已清理", list(self.root.rglob(f"{upload}.txt")), [])
+        old = await self.client.post(f"{PREFIX}/jobs", json={"upload_id": upload})
+        self.assertEqual(old.status_code, 404)
+        fresh = await self.client.post(f"{PREFIX}/jobs", json={"upload_id": await self.new_upload()})
+        self.assertEqual(fresh.status_code, 202)
+        self.assertNotEqual(fresh.json()["job_id"], job_id)
+
     async def test_pagination_and_accounts(self):
         """历史分页与账号隔离"""
         ids = []

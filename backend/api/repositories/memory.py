@@ -14,7 +14,7 @@ from api.security import hash_password, verify_password
 from api.errors import ApiError, ErrorCode
 from api.repositories.cursor import make_cursor, parse_cursor
 from api.repositories.interfaces import (
-    DeletedAccountFiles,
+    DeletedFiles,
     JobRecord,
     Repositories,
     UploadRecord,
@@ -87,7 +87,7 @@ class MemoryUserRepository:
             self._sessions.remove_user(user_id)
             self._recovery.pop(user_id, None)
             del self._by_id[user_id], self._by_username[user.username]
-            return DeletedAccountFiles(keys, job_ids)
+            return DeletedFiles(keys, job_ids)
 
     def get_by_username(self, username: str) -> UserRecord | None:
         return self._by_username.get(username)
@@ -157,6 +157,11 @@ class MemoryUploadRepository:
                 del self._uploads[upload.id]
             return [u.source_storage_key for u in uploads]
 
+    def remove(self, upload_id: str) -> UploadRecord:
+        """移除已核对归属的任务所引用的上传。"""
+        with self._lock:
+            return self._uploads.pop(upload_id)
+
     def create(self, upload: UploadRecord) -> None:
         with self._lock:
             self._uploads[upload.id] = upload
@@ -171,11 +176,12 @@ class MemoryUploadRepository:
 class MemoryJobRepository:
     """按任务 ID 存放任务的内存实现。"""
 
-    def __init__(self) -> None:
+    def __init__(self, uploads, lock) -> None:
+        self._uploads = uploads
         self._jobs: dict[str, JobRecord] = {}
         self._by_content: dict[tuple, JobRecord] = {}
         self._by_upload: dict[tuple[int, str], JobRecord] = {}
-        self._lock = Lock()
+        self._lock = lock
 
     def remove_user(self, user_id):
         """移除本人的任务和上传索引。"""
@@ -195,7 +201,7 @@ class MemoryJobRepository:
             existing = self._by_upload.get(key)
             if existing is not None:
                 return existing, False
-            if upload.expires_at <= _now():
+            if self._uploads.get(upload.id, candidate.user_id) is None or upload.expires_at <= _now():
                 raise ApiError(
                     404, ErrorCode.UPLOAD_NOT_FOUND, "上传已过期，请重新选择文件。"
                 )
@@ -240,11 +246,22 @@ class MemoryJobRepository:
             next_cursor = make_cursor(last.created_at, last.id)
         return page, next_cursor
 
-    def set_pending(self, job_id: str, user_id: int) -> JobRecord:
-        job = self.get(job_id, user_id)
-        if job is None:
-            raise ApiError(404, ErrorCode.JOB_NOT_FOUND, "任务不存在。")
+    def delete(self, job_id, user_id):
+        """在同一锁内移除任务、本人的原书和查重索引。"""
         with self._lock:
+            job = self.get(job_id, user_id)
+            if job is None:
+                raise ApiError(404, ErrorCode.JOB_NOT_FOUND, "任务不存在。")
+            upload = self._uploads.remove(job.upload_id)
+            del self._jobs[job_id], self._by_upload[(user_id, job.upload_id)]
+            self._by_content = {k: j for k, j in self._by_content.items() if j.id != job_id}
+            return DeletedFiles([upload.source_storage_key], [job.id])
+
+    def set_pending(self, job_id: str, user_id: int) -> JobRecord:
+        with self._lock:
+            job = self.get(job_id, user_id)
+            if job is None:
+                raise ApiError(404, ErrorCode.JOB_NOT_FOUND, "任务不存在。")
             if job.status != "failed" or not job.failure_retryable:
                 raise ApiError(409, ErrorCode.JOB_NOT_RETRYABLE, "当前任务无法重试。")
             job.status = "pending"
@@ -268,7 +285,7 @@ def build_memory_repositories() -> Repositories:
     users_by_id: dict[int, UserRecord] = {}
     sessions = MemorySessionRepository(lock, users_by_id)
     uploads = MemoryUploadRepository()
-    jobs = MemoryJobRepository()
+    jobs = MemoryJobRepository(uploads, lock)
     users = MemoryUserRepository(lock, sessions, users_by_id, uploads, jobs)
     return Repositories(
         users=users,

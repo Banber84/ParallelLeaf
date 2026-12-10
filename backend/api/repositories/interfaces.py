@@ -24,8 +24,8 @@ class UserRecord:
 
 
 @dataclass
-class DeletedAccountFiles:
-    """注销事务成功后可移除的原书和任务成品目录。"""
+class DeletedFiles:
+    """数据库删除事务提交后可移除的原书和任务成品目录。"""
 
     upload_keys: list[str]
     job_ids: list[str]
@@ -74,7 +74,7 @@ class UserRepository(Protocol):
 
     def update_profile(self, user_id: int, nickname: str, bio: str) -> None: ...
 
-    def delete_account(self, user_id: int, password: str) -> DeletedAccountFiles: ...
+    def delete_account(self, user_id: int, password: str) -> DeletedFiles: ...
 
     def get_by_username(self, username: str) -> UserRecord | None: ...
 
@@ -113,6 +113,10 @@ class JobRepository(Protocol):
     def list(
         self, user_id: int, cursor: str | None, limit: int
     ) -> tuple[list[JobRecord], str | None]: ...
+
+    def delete(self, job_id: str, user_id: int) -> DeletedFiles:
+        """删除本人的任务及其上传，返回已解除引用的文件。"""
+        ...
 
     def set_pending(self, job_id: str, user_id: int) -> JobRecord: ...
 

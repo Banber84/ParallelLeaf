@@ -5,10 +5,6 @@
 
 """注册、登录与退出的业务逻辑。"""
 
-import logging
-import shutil
-from pathlib import Path
-from uuid import UUID
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Response
@@ -26,6 +22,7 @@ from api.security import (
     set_session_cookie,
     verify_password,
 )
+from api.services.file_cleanup import cleanup_files
 from api.validation import validate_password, validate_username
 
 
@@ -80,24 +77,4 @@ def logout(
 def delete_account(user_id: int, password: str, repos: Repositories, settings: Settings) -> None:
     """账号事务提交后移除已登记的原书和成品，磁盘清理失败时留给孤立文件巡检。"""
     files = repos.users.delete_account(user_id, password)
-    root = settings.storage_root.resolve()
-    logger = logging.getLogger(__name__)
-    upload_dir = root / "uploads" / str(user_id)
-    for key in files.upload_keys:
-        path = root / key
-        try:
-            if Path(key).is_absolute() or path.parent.resolve() != upload_dir:
-                raise ValueError("原书位于账号目录之外")
-            path.unlink(missing_ok=True)
-        except (ValueError, OSError):
-            logger.exception("注销后未能清理原书 %s", key)
-    for job_id in files.job_ids:
-        try:
-            path = root / "artifacts" / str(UUID(job_id))
-            if path.parent.resolve() != root / "artifacts":
-                raise ValueError("成品目录超出存储范围")
-            shutil.rmtree(path)
-        except FileNotFoundError:
-            pass
-        except (ValueError, OSError):
-            logger.exception("注销后未能清理任务成品 %s", job_id)
+    cleanup_files(settings.storage_root, user_id, files)

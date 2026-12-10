@@ -28,6 +28,8 @@ from api.schemas.jobs import (
     RetryResponse,
 )
 
+from api.services.file_cleanup import cleanup_files
+
 # 将 Worker 的失败码映射为用户可读的提示。
 FAILURE_MESSAGES: dict[str, str] = {
     "EMPTY_BOOK": "正文为空，请更换包含正文的文件。",
@@ -169,6 +171,12 @@ def get_preview(
         raise ApiError(409, ErrorCode.JOB_NOT_READY, "任务尚未完成，暂无法预览。")
 
     return repos.jobs.preview(job_id, user.id, chapter_order, page, page_size)
+
+
+def delete_job(job_id: str, user: UserRecord, repos: Repositories) -> None:
+    """永久删除当前账号的指定任务，事务提交后清理文件。"""
+    files = repos.jobs.delete(job_id, user.id)
+    cleanup_files(get_settings().storage_root, user.id, files)
 
 
 def retry_job(job_id: str, user: UserRecord, repos: Repositories) -> RetryResponse:

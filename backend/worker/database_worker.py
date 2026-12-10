@@ -129,7 +129,7 @@ def publish(claim, rows, existing):
                 fmt == "pdf",
             )
         except queue.LeaseLost:
-            # 账号可能在导出期间注销，此文件尚未登记。
+            # 任务可能在导出期间被删除，此文件尚未登记。
             path.unlink(missing_ok=True)
             raise
 
@@ -175,9 +175,8 @@ def run_claim(claim, translate):
     except Exception as exc:
         logger.exception("任务 %s 在 %s 阶段失败", claim.id, stage)
         if stage == "parsing" and isinstance(exc, OSError):
-            queue.fail(claim, "WORKER_INTERRUPTED", True)
-            return
-        if isinstance(exc, TranslationError):
+            code = "WORKER_INTERRUPTED"
+        elif isinstance(exc, TranslationError):
             code = exc.code
         elif stage == "parsing":
             code = (
@@ -189,7 +188,10 @@ def run_claim(claim, translate):
             code = (
                 "EXPORT_FAILED" if stage == "exporting" else "TRANSLATION_UNAVAILABLE"
             )
-        queue.fail(claim, code, stage != "parsing")
+        try:
+            queue.fail(claim, code, stage != "parsing" or code == "WORKER_INTERRUPTED")
+        except queue.LeaseLost:
+            logger.info("记录失败前任务租约已结束 %s", claim.id)
     finally:
         stop.set()
         thread.join()

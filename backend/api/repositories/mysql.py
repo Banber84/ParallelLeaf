@@ -16,7 +16,7 @@ from api.security import hash_password, verify_password
 from api.errors import ApiError, ErrorCode
 from api.repositories.cursor import make_cursor, parse_cursor
 from api.repositories.interfaces import (
-    DeletedAccountFiles,
+    DeletedFiles,
     JobRecord,
     Repositories,
     UploadRecord,
@@ -106,7 +106,7 @@ class MySQLUsers:
             for table in ("translation_jobs", "job_uploads", "user_sessions", "account_recovery"):
                 cur.execute(f"DELETE FROM {table} WHERE user_id=%s", (user_id,))
             cur.execute("DELETE FROM users WHERE id=%s", (user_id,))
-        return DeletedAccountFiles(keys, job_ids)
+        return DeletedFiles(keys, job_ids)
 
     def get_by_username(self, username):
         """精确匹配原始用户名，包括尾部空白。"""
@@ -296,6 +296,29 @@ class MySQLJobs:
             make_cursor(page[-1].created_at, page[-1].id) if len(rows) > limit else None
         )
         return page, next_cursor
+
+    def delete(self, job_id, user_id):
+        """与同账号建任务串行，锁定目标任务后解除章段、成品和原书引用。"""
+        with transaction() as cur:
+            cur.execute("SELECT id FROM users WHERE id=%s FOR UPDATE", (user_id,))
+            cur.execute(
+                """SELECT j.id,j.upload_id,u.source_storage_key
+                   FROM translation_jobs j JOIN job_uploads u ON u.id=j.upload_id
+                   WHERE j.id=%s AND j.user_id=%s FOR UPDATE""",
+                (job_id, user_id),
+            )
+            job = cur.fetchone()
+            if job is None:
+                raise ApiError(404, ErrorCode.JOB_NOT_FOUND, "任务不存在。")
+            cur.execute(
+                """DELETE p FROM job_paragraphs p JOIN job_chapters c ON c.id=p.chapter_id
+                   WHERE c.job_id=%s""", (job_id,),
+            )
+            cur.execute("DELETE FROM job_chapters WHERE job_id=%s", (job_id,))
+            cur.execute("DELETE FROM job_artifacts WHERE job_id=%s", (job_id,))
+            cur.execute("DELETE FROM translation_jobs WHERE id=%s AND user_id=%s", (job_id, user_id))
+            cur.execute("DELETE FROM job_uploads WHERE id=%s AND user_id=%s", (job["upload_id"], user_id))
+        return DeletedFiles([job["source_storage_key"]], [job["id"]])
 
     def set_pending(self, job_id, user_id):
         """将可重试的失败任务重新排队，并发重复请求返回冲突。"""

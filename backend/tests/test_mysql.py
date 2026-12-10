@@ -547,6 +547,41 @@ class DatabaseTests(unittest.TestCase):
                 }.issubset(indexes)
             )
 
+    def test_delete_job(self):
+        """删除单个任务并清理文件，隔离其他账号，禁止旧租约继续写入。"""
+        upload = self.upload("original.txt", self.txt)
+        job_id = self.create(upload).json()["job_id"]
+        path = "jobs/" + job_id
+        self.process_once()
+        other = self.client_device()
+        self.assertEqual(other.delete(path).status_code, 401)
+        self.auth(other, {**self.credentials, "username": "OtherReader"})
+        self.assertEqual(other.delete(path).json()["error"]["code"], "JOB_NOT_FOUND")
+        self.assertEqual(self.client.get(path + "/download?format=pdf").status_code, 200)
+        keep = self.create(self.upload("keep.txt", b"A different story.")).json()["job_id"]
+        with ThreadPoolExecutor(2) as pool:
+            replies = list(pool.map(self.client.delete, [path, path]))
+        self.assertCountEqual([r.status_code for r in replies], [204, 404])
+        self.assertEqual([j["job_id"] for j in self.client.get("jobs").json()["items"]], [keep])
+        for endpoint in (path, path + "/preview", path + "/download?format=pdf"):
+            self.assertEqual(self.client.get(endpoint).status_code, 404)
+        self.assertEqual(self.client.post(path + "/retry").status_code, 404)
+        self.assertFalse((self.root / "artifacts" / job_id).exists())
+        self.assertFalse(list(self.root.rglob(upload + ".txt")))
+        self.assertEqual(self.create(upload).status_code, 404)
+        fresh = self.create(self.upload("renamed.txt", self.txt))
+        self.assertEqual(fresh.status_code, 202)
+        self.assertNotEqual(fresh.json()["job_id"], job_id)
+
+        claim = queue.claim_next()
+        self.assertEqual(claim.id, keep)
+        self.assertEqual(self.client.delete("jobs/" + keep).status_code, 204)
+        with self.assertRaises(queue.LeaseLost):
+            queue.save_translations(claim, [])
+        with self.assertLogs("worker.database_worker", "INFO"):
+            run_claim(claim, Mock(side_effect=AssertionError("不应重新翻译")))
+        self.assertEqual(self.client.get("jobs/" + keep).status_code, 404)
+
     def test_legacy_digest(self):
         """补录升级前原书，改名重传后复用已有任务。"""
         upload = self.upload("original.txt", self.txt)

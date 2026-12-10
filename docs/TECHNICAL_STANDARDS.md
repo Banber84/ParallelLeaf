@@ -54,6 +54,7 @@ API 数据进入前端后，应采用统一的字段映射方式。组件内的�
 | `POST /api/v1/job-uploads` | 选文件后上传并预检，检查通过时返回 `201` 和 `upload_id`。 |
 | `POST /api/v1/jobs` | 使用检查通过的 `upload_id` 创建任务，首次受理时返回 `202` 和 `job_id`。 |
 | `GET /api/v1/jobs/{job_id}` | 查询任务状态、已完成段数、总段数和可展示的错误信息。 |
+| `DELETE /api/v1/jobs/{job_id}` | 永久删除本人的单个任务及其关联文件，成功返回空响应 `204`。 |
 | `GET /api/v1/jobs/{job_id}/preview` | 获取双语预览内容。 |
 | `POST /api/v1/jobs/{job_id}/retry` | 对允许重试的失败任务发起续跑。 |
 | `GET /api/v1/jobs/{job_id}/download` | 按请求指定的格式下载已生成的 EPUB 或 PDF。 |

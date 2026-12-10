@@ -295,6 +295,7 @@ erDiagram
 | `POST /jobs` | JSON `upload_id`、`source_lang=en`、`target_lang=zh`。 | 首次返回 `202` 和 `pending`。重复确认同一上传，或同账号、同格式、同语言方向的有效上传命中原文件 SHA-256 时，返回 `200` 和原任务的当前状态。两者均返回 `{job_id, status}`。 |
 | `GET /jobs` | 可选 `cursor`、`limit`。 | `200`，`{items, next_cursor}`。每项含 `job_id`、`display_title`、`source_lang`、`target_lang`、`created_at` 和 `status`。 |
 | `GET /jobs/{job_id}` | 路径中的任务 ID。 | `200`，任务详情、阶段、段落进度、失败信息和可下载格式。 |
+| `DELETE /jobs/{job_id}` | 当前会话，无请求体。 | 任一状态均可删除。成功返回 `204` 空响应。未登录返回 `401`，不存在、已删除或属于其他账号均返回 `404 JOB_NOT_FOUND`。事务内移除该任务、章段、成品登记和关联上传，提交后清理文件。运行中的 Worker 后续写入失去租约，已发出的翻译请求可能仍消耗额度。 |
 | `GET /jobs/{job_id}/preview` | 可选 `chapter_order`、`page`、`page_size`。 | `200`，`{chapters, chapter_order, page, page_size, total_paragraphs, paragraphs}`。 |
 | `POST /jobs/{job_id}/retry` | 路径中的原任务 ID。 | `202`，`{job_id, status}`，沿用原任务 ID。 |
 | `GET /jobs/{job_id}/download` | 必填查询参数 `format`，取 `epub` 或 `pdf`。 | `200`，文件流，设置对应的 `Content-Type` 和 `Content-Disposition: attachment`。 |
