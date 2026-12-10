@@ -14,7 +14,7 @@ from filelock import FileLock, Timeout
 from pydantic import BaseModel, Field, computed_field
 
 from api.config import get_settings
-from worker.exporters import chapter_body, export_epub, export_pdf, validate_artifact
+from worker.exporters import export_epub, export_pdf, validate_artifact
 from worker.parsers import Chapter, parse_book
 from worker.translation import TranslationError, batches, pieces
 
@@ -63,7 +63,13 @@ def _digest(path):
 
 
 def _export(job, directory, checkpoint):
-    bodies = [(ch.title, chapter_body(ch, job.translations)) for ch in job.chapters]
+    bodies = []
+    for chapter in job.chapters:
+        pairs = [
+            (text, "".join(job.translations[part] for part in pieces(text)))
+            for text in chapter.paragraphs
+        ]
+        bodies.append((chapter.title, pairs))
     for fmt in ("epub", "pdf"):
         target = directory / f"book.{fmt}"
         if target.is_file() and job.artifacts.get(fmt) == _digest(target):

@@ -19,7 +19,7 @@ from pymysql import MySQLError
 from api.config import get_settings
 from api.database import CommitUncertain
 from worker import queue
-from worker.exporters import bilingual_body, export_epub, export_pdf, validate_artifact
+from worker.exporters import export_epub, export_pdf, validate_artifact
 from worker.maintenance import expire_uploads
 from worker.parsers import parse_book
 from worker.translation import (
@@ -92,9 +92,7 @@ def publish(claim, rows, existing):
         bodies.append(
             (
                 title,
-                bilingual_body(
-                    title, ((r["source_text"], r["target_text"]) for r in chapter)
-                ),
+                [(r["source_text"], r["target_text"]) for r in chapter],
             )
         )
     directory = root / "artifacts" / claim.id / claim.token.hex()

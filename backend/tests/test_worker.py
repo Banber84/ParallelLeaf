@@ -211,8 +211,22 @@ class WorkerTests(unittest.TestCase):
         source = ("A sentence about the sea. " * 320) + "a" * 200 + "END"
         self.source = self.root / "long.txt"
         self.source.write_text(source, encoding="utf-8")
-        self.run_job(lambda texts: ["漫长的旅程。" * 160 for _ in texts])
+        target = "漫长的旅程。" * 160
+        self.run_job(lambda texts: [target for _ in texts])
         with pymupdf.open(self.output / "book.pdf") as doc:
-            result = "".join("".join(page.get_text().split()) for page in doc)
+            left, right = [], []
+            for page in doc:
+                self.assertGreater(page.rect.width, page.rect.height)
+                for x0, _, _, _, word, *_ in page.get_text("words"):
+                    (left if x0 < 452 else right).append(word)
             self.check("长段跨页", len(doc) > 1, True)
-            self.check("完整保留长段正文", "".join(source.split()) in result, True)
+            self.check(
+                "左栏完整保留长段正文",
+                "".join(left) == "第1章" + "".join(source.split()),
+                True,
+            )
+            self.check(
+                "右栏完整保留译文",
+                "".join(right) == target * len(list(pieces(source))),
+                True,
+            )

@@ -59,7 +59,7 @@ uv run --locked python -m worker tests/fixtures/harbor.txt \
   --translations tests/fixtures/harbor-zh.json --output runtime/worker-harbor
 ```
 
-成功后，任务目录中的 `book.epub` 包含可跳转的章节目录，`book.pdf` 按英文在上、中文在下排版。`job.json` 记录原书 SHA-256、翻译配置标记、有序章段、译文、进度、状态和成品摘要。任务目录包含原书内容，按私有运行数据保存。
+成功后，任务目录中的 `book.epub` 包含可跳转的章节目录，`book.pdf` 采用横向 A4 排版，每组段落左侧为英文、右侧为中文。`job.json` 记录原书 SHA-256、翻译配置标记、有序章段、译文、进度、状态和成品摘要。任务目录包含原书内容，按私有运行数据保存。
 
 - **实际翻译**。在服务环境或本地 `.env` 中设置 `DEEPL_AUTH_KEY`，省略 `--translations` 并为首次真实翻译指定新的空任务目录。Worker 通过 DeepL 官方 SDK 调用 `EN` 到 `ZH-HANS` 的文本翻译，每批最多 50 项，并为序列化请求设置 100 KiB 的文本预算。SDK 配置 20 秒超时和最多 2 次重试，额度用尽后结束本次执行。
 - **正文解析**。TXT 接受 UTF-8 BOM 和空行分段，独立的 `Chapter 1 — 标题` 等章标题会开启新章。EPUB 按 `spine` 读取 XHTML 正文并识别标题。PDF 支持有文字层的简单单栏版式，根据文字块、页面边缘和跨页行文恢复顺序。没有可识别章标题时按一章处理。
