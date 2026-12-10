@@ -12,6 +12,7 @@ import BilingualPreview from '../components/BilingualPreview.vue'
 
 const props = defineProps<{ jobId: string }>()
 const { job, error, missing, refresh } = useJobPolling(props.jobId)
+const reusedJob = window.history.state?.reusedJob === true
 const retrying = ref(false)
 const retryError = ref('')
 const downloading = ref<Partial<Record<Format, boolean>>>({})
@@ -53,6 +54,7 @@ async function save(format: Format) {
   <div v-else-if="error" class="notice error" role="alert">{{ error }} <button @click="refresh">{{ t('重新连接') }}</button></div>
   <p v-else-if="!job" role="status">{{ t('正在读取任务…') }}</p>
   <template v-if="job">
+    <p v-if="reusedJob" class="notice" role="status">{{ t('这份文件已有翻译任务，已打开原任务。') }}</p>
     <header class="detail-heading"><JobStatus :status="job.status" /><h1>{{ job.title }}</h1>
       <p class="meta">{{ t('英语 → 中文') }} <span>{{ t('任务 ID') }} · {{ job.jobId }}</span></p></header>
     <template v-if="job.status === 'succeeded'">

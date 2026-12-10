@@ -36,7 +36,7 @@ export async function checkFile(file: File, signal: AbortSignal) {
 export async function createJob(uploadId: string, signal: AbortSignal) {
   const response = await request('/jobs', jsonPost({ upload_id: uploadId, source_lang: 'en', target_lang: 'zh' }, signal))
   const row: { job_id: string } = await response.json()
-  return row.job_id
+  return { jobId: row.job_id, reused: response.status === 200 }
 }
 
 export async function history(cursor: string | null, signal: AbortSignal) {

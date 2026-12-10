@@ -8,7 +8,29 @@
 import hashlib
 from pathlib import Path
 
+from api.config import get_settings
 from api.database import connect
+
+
+def backfill_digests(connection):
+    """从共享卷补录旧上传摘要，保留原上传、历史任务与成品。"""
+    root = get_settings().storage_root
+    with connection.cursor() as cur:
+        cur.execute("""SELECT u.id,u.source_storage_key FROM job_uploads u
+                       LEFT JOIN upload_digests d ON d.upload_id=u.id
+                       WHERE d.upload_id IS NULL""")
+        for row in cur.fetchall():
+            try:
+                with (root / row["source_storage_key"]).open("rb") as source:
+                    digest = hashlib.file_digest(source, "sha256").digest()
+            except FileNotFoundError:
+                print(f"原书缺失，跳过摘要补录：{row['id']}")
+                continue
+            cur.execute("""INSERT INTO upload_digests(upload_id,sha256)
+                           SELECT id,%s FROM job_uploads WHERE id=%s
+                           ON DUPLICATE KEY UPDATE sha256=upload_digests.sha256""",
+                        (digest, row["id"]))
+            connection.commit()
 
 
 def migrate():
@@ -48,6 +70,7 @@ def migrate():
             )
             connection.commit()
             print(f"已应用 {path.name}")
+        backfill_digests(connection)
 
 
 if __name__ == "__main__":

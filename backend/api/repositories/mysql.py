@@ -178,13 +178,18 @@ class MySQLUploads:
                         %(input_format)s,%(size_bytes)s,%(expires_at)s)""",
                 asdict(upload),
             )
+            cur.execute(
+                "INSERT INTO upload_digests(upload_id,sha256) VALUES (%s,%s)",
+                (upload.id, upload.sha256),
+            )
 
     def get(self, upload_id, user_id):
         """读取当前账号的上传记录。"""
         with transaction() as cur:
             cur.execute(
                 """SELECT id,user_id,original_filename,source_storage_key,input_format,
-                           size_bytes,expires_at FROM job_uploads WHERE id=%s AND user_id=%s""",
+                           size_bytes,expires_at,d.sha256 FROM job_uploads u
+                    LEFT JOIN upload_digests d ON d.upload_id=u.id WHERE u.id=%s AND u.user_id=%s""",
                 (upload_id, user_id),
             )
             row = cur.fetchone()
@@ -215,18 +220,18 @@ def _job(row):
 class MySQLJobs:
     """受理及查询当前账号的任务。"""
 
-    def create_once(self, candidate, expires_at):
+    def create_once(self, candidate, upload):
         """锁定本人上传并重新读取到期时间，重复确认返回已有任务。"""
         with transaction() as cur:
-            cur.execute("SELECT id FROM users WHERE id=%s FOR SHARE", (candidate.user_id,))
+            cur.execute("SELECT id FROM users WHERE id=%s FOR UPDATE", (candidate.user_id,))
             if not cur.fetchone():
                 raise ApiError(401, ErrorCode.AUTH_REQUIRED, "请先登录。")
             cur.execute(
                 """SELECT expires_at FROM job_uploads WHERE id=%s AND user_id=%s FOR UPDATE""",
                 (candidate.upload_id, candidate.user_id),
             )
-            upload = cur.fetchone()
-            if upload:
+            locked = cur.fetchone()
+            if locked:
                 cur.execute(
                     _JOB_DETAIL + "WHERE j.upload_id=%s AND j.user_id=%s",
                     (candidate.upload_id, candidate.user_id),
@@ -235,7 +240,18 @@ class MySQLJobs:
                 if existing:
                     return _job(existing), False
                 cur.execute("SELECT UTC_TIMESTAMP(6) AS now")
-                if upload["expires_at"] > cur.fetchone()["now"]:
+                if locked["expires_at"] > cur.fetchone()["now"]:
+                    cur.execute(
+                        _JOB_DETAIL + """JOIN upload_digests d ON d.upload_id=u.id
+                        WHERE j.user_id=%s AND u.input_format=%s AND d.sha256=%s
+                          AND j.source_lang=%s AND j.target_lang=%s
+                        ORDER BY (j.status='succeeded') DESC, j.created_at,j.id LIMIT 1""",
+                        (candidate.user_id, upload.input_format, upload.sha256,
+                         candidate.source_lang, candidate.target_lang),
+                    )
+                    match = cur.fetchone()
+                    if match:
+                        return _job(match), False
                     cur.execute(
                         """INSERT INTO translation_jobs(id,user_id,upload_id,source_lang,target_lang)
                                    VALUES (%s,%s,%s,%s,%s)""",

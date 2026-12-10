@@ -88,6 +88,7 @@ const english = {
   "英语": "English",
   "中文": "Chinese",
   "正在创建…": "Creating…",
+  "这份文件已有翻译任务，已打开原任务。": "This file already has a translation task. The existing task is open.",
   "创建任务": "Create translation",
   "拖入或粘贴英文电子书": "Drop or paste an English ebook",
   "UTF-8 TXT、EPUB 或有文字层的 PDF": "UTF-8 TXT, EPUB or a PDF with selectable text",

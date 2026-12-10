@@ -86,7 +86,7 @@ def create_job(
         created_at=_now(),
         updated_at=_now(),
     )
-    accepted, created = repos.jobs.create_once(job, upload.expires_at)
+    accepted, created = repos.jobs.create_once(job, upload)
     result = JobCreateResponse(job_id=accepted.id, status=JobStatus(accepted.status))
     return result, 202 if created else 200
 

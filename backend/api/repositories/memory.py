@@ -173,6 +173,7 @@ class MemoryJobRepository:
 
     def __init__(self) -> None:
         self._jobs: dict[str, JobRecord] = {}
+        self._by_content: dict[tuple, JobRecord] = {}
         self._by_upload: dict[tuple[int, str], JobRecord] = {}
         self._lock = Lock()
 
@@ -182,10 +183,11 @@ class MemoryJobRepository:
             jobs = [job for job in self._jobs.values() if job.user_id == user_id]
             for job in jobs:
                 del self._jobs[job.id], self._by_upload[(user_id, job.upload_id)]
+            self._by_content = {k: j for k, j in self._by_content.items() if j.user_id != user_id}
             return [job.id for job in jobs]
 
     def create_once(
-        self, candidate: JobRecord, expires_at: datetime
+        self, candidate: JobRecord, upload: UploadRecord
     ) -> tuple[JobRecord, bool]:
         """同一账号和上传只建立一条任务，过期仅限制首次受理。"""
         key = (candidate.user_id, candidate.upload_id)
@@ -193,10 +195,16 @@ class MemoryJobRepository:
             existing = self._by_upload.get(key)
             if existing is not None:
                 return existing, False
-            if expires_at <= _now():
+            if upload.expires_at <= _now():
                 raise ApiError(
                     404, ErrorCode.UPLOAD_NOT_FOUND, "上传已过期，请重新选择文件。"
                 )
+            content = (candidate.user_id, upload.input_format, upload.sha256,
+                       candidate.source_lang, candidate.target_lang)
+            if upload.sha256 is not None:
+                if content in self._by_content:
+                    return self._by_content[content], False
+                self._by_content[content] = candidate
             self._jobs[candidate.id] = candidate
             self._by_upload[key] = candidate
             return candidate, True

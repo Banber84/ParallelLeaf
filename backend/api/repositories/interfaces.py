@@ -42,6 +42,7 @@ class UploadRecord:
     input_format: str
     size_bytes: int
     expires_at: datetime
+    sha256: bytes | None = None
 
 
 @dataclass
@@ -102,7 +103,7 @@ class JobRepository(Protocol):
     """任务持久化接口。"""
 
     def create_once(
-        self, candidate: JobRecord, expires_at: datetime
+        self, candidate: JobRecord, upload: UploadRecord
     ) -> tuple[JobRecord, bool]:
         """原子地返回原任务，或为仍有效的上传创建任务。"""
         ...

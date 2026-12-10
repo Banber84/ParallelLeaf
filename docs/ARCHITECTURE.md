@@ -144,6 +144,7 @@ erDiagram
     USERS ||--o{ USER_SESSIONS : 创建
     USERS ||--o{ JOB_UPLOADS : 上传
     USERS ||--o{ TRANSLATION_JOBS : 拥有
+    JOB_UPLOADS ||--o| UPLOAD_DIGESTS : 校验
     JOB_UPLOADS ||--o| TRANSLATION_JOBS : 提交
     TRANSLATION_JOBS ||--o{ JOB_CHAPTERS : 包含
     JOB_CHAPTERS ||--o{ JOB_PARAGRAPHS : 包含
@@ -182,6 +183,10 @@ erDiagram
         varchar source_storage_key UK
         varchar input_format
         datetime expires_at
+    }
+    UPLOAD_DIGESTS {
+        char upload_id PK, FK
+        binary sha256
     }
     TRANSLATION_JOBS {
         char id PK
@@ -223,6 +228,7 @@ erDiagram
 | `account_profiles` 个人资料 | `user_id BIGINT UNSIGNED` 主键及外键，无默认值。`nickname VARCHAR(64)` 和 `bio VARCHAR(300)` 默认空字符串。三列均不可空。 | 首次保存时创建，随后按账号覆盖。尚未保存资料的账号读取为空字符串，注销时级联删除。 |
 | `account_recovery` 找回资料 | `user_id BIGINT UNSIGNED` 主键及外键、`answers_hash VARCHAR(255)` 均无默认值。`failures TINYINT UNSIGNED` 默认 0。`blocked_until DATETIME(6)` 可空，默认 NULL。 | 注册时与账号一起创建。找回时更新次数与冷却时间。 |
 | `user_sessions` 登录会话 | `token_hash BINARY(32)`，`user_id BIGINT UNSIGNED`，`created_at`、`expires_at`、`revoked_at`。`revoked_at` 可空，空值表示尚未撤销。 | FastAPI 登录时创建，退出时撤销。 |
+| `upload_digests` 原书摘要 | `upload_id CHAR(36)` 主键及外键，`sha256 BINARY(32)` 有普通索引。两列不可空，无默认值。 | 上传通过预检时与原书记录一起登记，旧上传由迁移从共享卷补录，删除上传时级联清理。 |
 | `job_uploads` 已预检上传 | `id CHAR(36)`，`user_id BIGINT UNSIGNED`，`original_filename VARCHAR(255)`，`source_storage_key VARCHAR(255)`，`input_format VARCHAR(4)`，`size_bytes BIGINT UNSIGNED`，`created_at`，`expires_at`。`expires_at` 用于限制首次创建任务的时间。 | FastAPI 在检查通过且原书保存后创建。清理过程移除已到期且未使用的上传。 |
 | `translation_jobs` 翻译任务 | `id CHAR(36)`，`user_id BIGINT UNSIGNED`，`upload_id CHAR(36)`，`book_title VARCHAR(255)` 可空，`source_lang`、`target_lang` 为 `VARCHAR(16)`。 | FastAPI 使用通过预检的上传 ID 创建，Worker 解析后可补写 `book_title`。 |
 | `translation_jobs` 状态与租约 | `status VARCHAR(10)` 默认 `pending`，`stage VARCHAR(12)`、`failure_code VARCHAR(40)`、`claim_token BINARY(16)`、`lease_expires_at` 可空，`failure_retryable BOOLEAN` 默认 `FALSE`。`created_at`、`updated_at` 记录创建及最近更新时间。 | Worker 认领、续租并记录阶段和结果。FastAPI 受理重试时重新排队。 |
@@ -286,7 +292,7 @@ erDiagram
 | `POST /auth/logout` | 当前会话 Cookie。 | `204`，撤销当前会话并清除 Cookie。 |
 | `GET /auth/me` | 当前会话 Cookie。 | `200`，`{user_id, username, nickname, bio}`。用于页面恢复登录状态。 |
 | `POST /job-uploads` | `multipart/form-data`，字段为 `file`。 | `201`，`{upload_id, original_filename, input_format, expires_at}`。 |
-| `POST /jobs` | JSON `upload_id`、`source_lang=en`、`target_lang=zh`。 | 首次返回 `202` 和 `pending`。重复使用同一上传返回 `200` 和原任务的当前状态。两者均返回 `{job_id, status}`。 |
+| `POST /jobs` | JSON `upload_id`、`source_lang=en`、`target_lang=zh`。 | 首次返回 `202` 和 `pending`。重复确认同一上传，或同账号、同格式、同语言方向的有效上传命中原文件 SHA-256 时，返回 `200` 和原任务的当前状态。两者均返回 `{job_id, status}`。 |
 | `GET /jobs` | 可选 `cursor`、`limit`。 | `200`，`{items, next_cursor}`。每项含 `job_id`、`display_title`、`source_lang`、`target_lang`、`created_at` 和 `status`。 |
 | `GET /jobs/{job_id}` | 路径中的任务 ID。 | `200`，任务详情、阶段、段落进度、失败信息和可下载格式。 |
 | `GET /jobs/{job_id}/preview` | 可选 `chapter_order`、`page`、`page_size`。 | `200`，`{chapters, chapter_order, page, page_size, total_paragraphs, paragraphs}`。 |

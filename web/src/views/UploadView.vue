@@ -24,8 +24,8 @@ async function submit() {
   submitting.value = true
   createError.value = ''
   try {
-    const id = await createJob(result.value.uploadId, scope.signal)
-    if (!scope.signal.aborted) await router.push('/jobs/' + id)
+    const job = await createJob(result.value.uploadId, scope.signal)
+    if (!scope.signal.aborted) await router.push({ path: '/jobs/' + job.jobId, state: { reusedJob: job.reused } })
   } catch (e) {
     if (scope.signal.aborted) return
     if (e instanceof ApiError && e.code === 'UPLOAD_NOT_FOUND') invalidate()

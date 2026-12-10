@@ -77,9 +77,9 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
             f"{PREFIX}/job-uploads", files={"file": (name, data)}
         )
 
-    async def new_upload(self):
+    async def new_upload(self, data=b"Chapter one"):
         """创建可用于任务接口的有效 TXT 上传。"""
-        result = await self.upload("sample.txt", b"Chapter one")
+        result = await self.upload("sample.txt", data)
         self.assertEqual(result.status_code, 201, result.text)
         return result.json()["upload_id"]
 
@@ -98,6 +98,9 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
             len({r.json()["job_id"] for r in replies}),
             1,
         )
+        duplicate = await self.upload("renamed.txt", b"Chapter one")
+        hit = await self.client.post(f"{PREFIX}/jobs", json={"upload_id": duplicate.json()["upload_id"]})
+        self.check_equal("相同字节的另一次上传命中原任务", (hit.status_code, hit.json()), (200, replies[0].json()))
         expired = datetime.now(UTC) - timedelta(seconds=1)
         self.repos.uploads.get(upload_id, 1).expires_at = expired
         repeated = await self.client.post(f"{PREFIX}/jobs", json=body)
@@ -117,9 +120,9 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
     async def test_pagination_and_accounts(self):
         """历史分页与账号隔离"""
         ids = []
-        for _ in range(2):
+        for data in (b"First book", b"Second book"):
             result = await self.client.post(
-                f"{PREFIX}/jobs", json={"upload_id": await self.new_upload()}
+                f"{PREFIX}/jobs", json={"upload_id": await self.new_upload(data)}
             )
             ids.append(result.json()["job_id"])
         first = (await self.client.get(f"{PREFIX}/jobs", params={"limit": 1})).json()

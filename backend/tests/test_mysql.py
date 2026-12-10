@@ -182,8 +182,9 @@ class DatabaseTests(unittest.TestCase):
         ids = []
         for fmt, data in (("txt", self.txt), ("epub", epub), ("pdf", pdf)):
             upload_id = self.upload(f"harbor.{fmt}", data)
+            renamed = self.upload(f"renamed.{fmt}", data)
             with ThreadPoolExecutor(12) as pool:
-                replies = list(pool.map(self.create, [upload_id] * 12))
+                replies = list(pool.map(self.create, [upload_id, renamed] * 6))
             self.assertCountEqual([r.status_code for r in replies], [202] + [200] * 11)
             self.assertEqual(len({r.json()["job_id"] for r in replies}), 1)
             job_id = replies[0].json()["job_id"]
@@ -513,6 +514,7 @@ class DatabaseTests(unittest.TestCase):
                     "account_recovery",
                     "account_profiles",
                     "job_uploads",
+                    "upload_digests",
                     "translation_jobs",
                     "job_chapters",
                     "job_paragraphs",
@@ -543,6 +545,16 @@ class DatabaseTests(unittest.TestCase):
                     ("translation_jobs", 1, "status,lease_expires_at"),
                 }.issubset(indexes)
             )
+
+    def test_legacy_digest(self):
+        """补录升级前原书，改名重传后复用已有任务。"""
+        upload = self.upload("original.txt", self.txt)
+        job = self.create(upload).json()["job_id"]
+        with transaction() as cur:
+            cur.execute("DELETE FROM upload_digests WHERE upload_id=%s", (upload,))
+        migrate()
+        duplicate = self.create(self.upload("copy.txt", self.txt))
+        self.assertEqual((duplicate.status_code, duplicate.json()["job_id"]), (200, job))
 
     def test_constraints_and_cleanup(self):
         """到期清理与确认并发、外键归属和提交不明后的孤立文件核对。"""

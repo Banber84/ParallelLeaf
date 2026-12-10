@@ -27,7 +27,7 @@ router = APIRouter(tags=["jobs"])
     "/jobs",
     status_code=202,
     response_model=JobCreateResponse,
-    responses={200: {"description": "重复提交同一上传，返回原任务当前状态。"}},
+    responses={200: {"description": "同一上传或同账号相同原书及语言方向已受理，返回原任务当前状态。"}},
 )
 def create_job(
     payload: JobCreateRequest,
