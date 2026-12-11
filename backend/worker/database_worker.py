@@ -19,7 +19,7 @@ from pymysql import MySQLError
 from api.config import get_settings
 from api.database import CommitUncertain
 from worker import queue
-from worker.exporters import bilingual_body, export_epub, export_pdf, validate_artifact
+from worker.exporters import export_epub, export_pdf, validate_artifact
 from worker.maintenance import expire_uploads
 from worker.parsers import parse_book
 from worker.translation import (
@@ -27,6 +27,7 @@ from worker.translation import (
     batches,
     deepl_translator,
     fixture_translator,
+    translate_filtered,
     pieces,
 )
 
@@ -65,11 +66,7 @@ def translate_pending(claim, rows, translate):
             queue.save_translations(claim, ready)
         for batch in batches(waiting):
             queue.renew(claim)
-            values = translate(batch)
-            if len(values) != len(batch) or not all(
-                isinstance(v, str) and v.strip() for v in values
-            ):
-                raise ValueError("翻译服务返回的条数不符或译文为空。")
+            values = translate_filtered(batch, translate)
             cache.update(zip(batch, values, strict=True))
             ready = []
             for part in batch:
@@ -92,9 +89,7 @@ def publish(claim, rows, existing):
         bodies.append(
             (
                 title,
-                bilingual_body(
-                    title, ((r["source_text"], r["target_text"]) for r in chapter)
-                ),
+                [(r["source_text"], r["target_text"]) for r in chapter],
             )
         )
     directory = root / "artifacts" / claim.id / claim.token.hex()
@@ -125,13 +120,18 @@ def publish(claim, rows, existing):
             export_pdf(staging, bodies)
         validate_artifact(staging, fmt)
         staging.replace(path)
-        queue.register_artifact(
-            claim,
-            fmt,
-            path.relative_to(root).as_posix(),
-            path.stat().st_size,
-            fmt == "pdf",
-        )
+        try:
+            queue.register_artifact(
+                claim,
+                fmt,
+                path.relative_to(root).as_posix(),
+                path.stat().st_size,
+                fmt == "pdf",
+            )
+        except queue.LeaseLost:
+            # 任务可能在导出期间被删除，此文件尚未登记。
+            path.unlink(missing_ok=True)
+            raise
 
 
 def run_claim(claim, translate):
@@ -175,9 +175,8 @@ def run_claim(claim, translate):
     except Exception as exc:
         logger.exception("任务 %s 在 %s 阶段失败", claim.id, stage)
         if stage == "parsing" and isinstance(exc, OSError):
-            queue.fail(claim, "WORKER_INTERRUPTED", True)
-            return
-        if isinstance(exc, TranslationError):
+            code = "WORKER_INTERRUPTED"
+        elif isinstance(exc, TranslationError):
             code = exc.code
         elif stage == "parsing":
             code = (
@@ -189,7 +188,10 @@ def run_claim(claim, translate):
             code = (
                 "EXPORT_FAILED" if stage == "exporting" else "TRANSLATION_UNAVAILABLE"
             )
-        queue.fail(claim, code, stage != "parsing")
+        try:
+            queue.fail(claim, code, stage != "parsing" or code == "WORKER_INTERRUPTED")
+        except queue.LeaseLost:
+            logger.info("记录失败前任务租约已结束 %s", claim.id)
     finally:
         stop.set()
         thread.join()

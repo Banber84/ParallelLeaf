@@ -139,9 +139,12 @@ stateDiagram-v2
 
 ```mermaid
 erDiagram
+    USERS ||--o| ACCOUNT_PROFILES : 填写
+    USERS ||--o| ACCOUNT_RECOVERY : 配置
     USERS ||--o{ USER_SESSIONS : 创建
     USERS ||--o{ JOB_UPLOADS : 上传
     USERS ||--o{ TRANSLATION_JOBS : 拥有
+    JOB_UPLOADS ||--o| UPLOAD_DIGESTS : 校验
     JOB_UPLOADS ||--o| TRANSLATION_JOBS : 提交
     TRANSLATION_JOBS ||--o{ JOB_CHAPTERS : 包含
     JOB_CHAPTERS ||--o{ JOB_PARAGRAPHS : 包含
@@ -157,6 +160,17 @@ erDiagram
         varchar username UK
         varchar password_hash
     }
+    ACCOUNT_PROFILES {
+        bigint user_id PK, FK
+        varchar nickname
+        varchar bio
+    }
+    ACCOUNT_RECOVERY {
+        bigint user_id PK, FK
+        varchar answers_hash
+        tinyint failures
+        datetime blocked_until
+    }
     USER_SESSIONS {
         binary token_hash PK
         bigint user_id FK
@@ -169,6 +183,10 @@ erDiagram
         varchar source_storage_key UK
         varchar input_format
         datetime expires_at
+    }
+    UPLOAD_DIGESTS {
+        char upload_id PK, FK
+        binary sha256
     }
     TRANSLATION_JOBS {
         char id PK
@@ -207,7 +225,10 @@ erDiagram
 | 表 | 字段与默认值 | 写入者及更新时间 |
 | --- | --- | --- |
 | `users` 账号 | `id BIGINT UNSIGNED`，`username VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin`，`password_hash VARCHAR(255)`，`created_at DATETIME(6)`。用户名按原始大小写写入唯一列。 | FastAPI 在注册时写入。 |
+| `account_profiles` 个人资料 | `user_id BIGINT UNSIGNED` 主键及外键，无默认值。`nickname VARCHAR(64)` 和 `bio VARCHAR(300)` 默认空字符串。三列均不可空。 | 首次保存时创建，随后按账号覆盖。尚未保存资料的账号读取为空字符串，注销时级联删除。 |
+| `account_recovery` 找回资料 | `user_id BIGINT UNSIGNED` 主键及外键、`answers_hash VARCHAR(255)` 均无默认值。`failures TINYINT UNSIGNED` 默认 0。`blocked_until DATETIME(6)` 可空，默认 NULL。 | 注册时与账号一起创建。找回时更新次数与冷却时间。 |
 | `user_sessions` 登录会话 | `token_hash BINARY(32)`，`user_id BIGINT UNSIGNED`，`created_at`、`expires_at`、`revoked_at`。`revoked_at` 可空，空值表示尚未撤销。 | FastAPI 登录时创建，退出时撤销。 |
+| `upload_digests` 原书摘要 | `upload_id CHAR(36)` 主键及外键，`sha256 BINARY(32)` 有普通索引。两列不可空，无默认值。 | 上传通过预检时与原书记录一起登记，旧上传由迁移从共享卷补录，删除上传时级联清理。 |
 | `job_uploads` 已预检上传 | `id CHAR(36)`，`user_id BIGINT UNSIGNED`，`original_filename VARCHAR(255)`，`source_storage_key VARCHAR(255)`，`input_format VARCHAR(4)`，`size_bytes BIGINT UNSIGNED`，`created_at`，`expires_at`。`expires_at` 用于限制首次创建任务的时间。 | FastAPI 在检查通过且原书保存后创建。清理过程移除已到期且未使用的上传。 |
 | `translation_jobs` 翻译任务 | `id CHAR(36)`，`user_id BIGINT UNSIGNED`，`upload_id CHAR(36)`，`book_title VARCHAR(255)` 可空，`source_lang`、`target_lang` 为 `VARCHAR(16)`。 | FastAPI 使用通过预检的上传 ID 创建，Worker 解析后可补写 `book_title`。 |
 | `translation_jobs` 状态与租约 | `status VARCHAR(10)` 默认 `pending`，`stage VARCHAR(12)`、`failure_code VARCHAR(40)`、`claim_token BINARY(16)`、`lease_expires_at` 可空，`failure_retryable BOOLEAN` 默认 `FALSE`。`created_at`、`updated_at` 记录创建及最近更新时间。 | Worker 认领、续租并记录阶段和结果。FastAPI 受理重试时重新排队。 |
@@ -216,7 +237,7 @@ erDiagram
 | `job_artifacts` 导出成品 | `job_id CHAR(36)`，`format VARCHAR(4)`，`storage_key VARCHAR(255)`，`size_bytes BIGINT UNSIGNED`，`created_at DATETIME(6)`。 | Worker 完成文件校验后登记，重建同一格式时更新该记录。 |
 | `schema_migrations` 迁移记录 | `name VARCHAR(128)` 主键，`checksum CHAR(64)`，`applied_at DATETIME(6)` 默认当前时间。三列均不可空。 | 迁移入口在每个编号 SQL 全部执行后登记文件名及 SHA-256，再次执行时核对摘要。 |
 
-原书允许上传 20 MiB 的 TXT。为支持超过 16 MiB 的单段，原译文字段使用 `LONGTEXT`。所有业务表与列的默认值和注释见[首版迁移](../backend/migrations/001_initial.sql)。数据库连接按 UTC 写入，创建时间默认当前时间，任务更新时间随更新自动写入。
+原书允许上传 20 MiB 的 TXT。为支持超过 16 MiB 的单段，原译文字段使用 `LONGTEXT`。业务表与列的默认值和注释见[首版迁移](../backend/migrations/001_initial.sql)、[账号找回迁移](../backend/migrations/002_account_recovery.sql)和[个人资料迁移](../backend/migrations/003_account_profiles.sql)。数据库连接按 UTC 写入，创建时间默认当前时间，任务更新时间随更新自动写入。
 
 ### 约束和索引
 
@@ -246,9 +267,11 @@ erDiagram
 | `username` | 注册时对原始输入做全串匹配，模式为 `[A-Za-z][!-~]{0,63}`。首字母之后允许 ASCII 可见字符（U+0021 至 U+007E），空白字符均触发错误。存储时保留大小写。 | “用户名须以英文字母开头，长度为 1–64 个字符，可使用英文字母、数字和半角符号，不能包含空格。” |
 | `password` | 至少各含一个 `A–Z`、`a–z` 和 `0–9` 范围内的字符。特殊符号可选，按用户输入的原始字符串计算密码哈希。 | “密码需同时包含大写字母、小写字母和数字。” |
 
-Vue 在提交前提示格式问题，FastAPI 在写入前执行相同校验。已有账号继续使用原用户名登录。登录按原始大小写查询用户名，并使用原始密码验证哈希。注册接口捕获数据库用户名唯一约束冲突，返回 `409 USERNAME_TAKEN`。
+注册页在浏览器内核对两次密码输入，匹配后提交用户名和密码。Vue 在提交前提示格式问题，FastAPI 在写入前执行相同校验。已有账号继续使用原用户名登录。登录按原始大小写查询用户名，并使用原始密码验证哈希。注册接口捕获数据库用户名唯一约束冲突，返回 `409 USERNAME_TAKEN`。
 
-邮箱绑定、邮箱归属验证和经由已验证邮箱重置密码安排在后续开发。
+安全问题顺序固定为喜欢的书、想去的虚构地点、喜欢的故事角色。每项答案去除首尾空白后长 1–128 个字符，保留大小写。服务端把有序答案编码为 JSON 数组，使用 Argon2id 随机加盐保存整组摘要。按账号加锁验证，连续五次失败后冷却十五分钟。用户名未知、旧账号未设题、答案错误和冷却中均返回相同错误。重置成功时在同一事务中更新密码、清空失败计数并撤销此账号已有会话。旧账号继续用原密码登录。
+
+注销时锁定当前账号并核对密码，在同一事务中移除个人资料、安全问题摘要、会话、上传和任务及其章段与成品记录。事务提交后清理原书文件及本人各任务的成品目录。进程中断或磁盘异常遗留的文件由已有的停写巡检清理。
 
 ### 会话与授权
 
@@ -260,14 +283,19 @@ Vue 在提交前提示格式问题，FastAPI 在写入前执行相同校验。�
 
 | 方法与路径 | 请求 | 成功响应 |
 | --- | --- | --- |
-| `POST /auth/register` | JSON `username`、`password`。 | `201`，`{user_id, username}`。注册后可使用该账号登录。 |
-| `POST /auth/login` | JSON `username`、`password`。 | `200`，`{user_id, username}`，设置会话 Cookie。 |
+| `POST /auth/register` | JSON `username`、`password`、`answers`（固定题序的三个字符串）。 | `201`，`{user_id, username, nickname, bio}`。注册后可使用该账号登录。 |
+| `POST /auth/reset-password` | JSON `username`、`answers`、`new_password`。 | 成功返回 `204`，找回失败返回 `400 RECOVERY_FAILED`。 |
+| `POST /auth/login` | JSON `username`、`password`。 | `200`，`{user_id, username, nickname, bio}`，设置会话 Cookie。 |
+| `PUT /auth/me/profile` | 当前会话，JSON `nickname`、`bio`。 | `200`，返回更新后的用户信息。两个字段去除首尾空白，可传空串清除。 |
+| `POST /auth/me/password` | 当前会话，JSON `answers`、`new_password`。 | `204`，撤销全部会话并清除当前 Cookie。与找回密码共用失败次数和冷却时间。 |
+| `DELETE /auth/me` | 当前会话，JSON `password`。 | `204`，永久删除本人账号并清除 Cookie。密码错误返回 `400 INVALID_CURRENT_PASSWORD`。 |
 | `POST /auth/logout` | 当前会话 Cookie。 | `204`，撤销当前会话并清除 Cookie。 |
-| `GET /auth/me` | 当前会话 Cookie。 | `200`，`{user_id, username}`。用于页面恢复登录状态。 |
+| `GET /auth/me` | 当前会话 Cookie。 | `200`，`{user_id, username, nickname, bio}`。用于页面恢复登录状态。 |
 | `POST /job-uploads` | `multipart/form-data`，字段为 `file`。 | `201`，`{upload_id, original_filename, input_format, expires_at}`。 |
-| `POST /jobs` | JSON `upload_id`、`source_lang=en`、`target_lang=zh`。 | 首次返回 `202` 和 `pending`。重复使用同一上传返回 `200` 和原任务的当前状态。两者均返回 `{job_id, status}`。 |
+| `POST /jobs` | JSON `upload_id`、`source_lang=en`、`target_lang=zh`。 | 首次返回 `202` 和 `pending`。重复确认同一上传，或同账号、同格式、同语言方向的有效上传命中原文件 SHA-256 时，返回 `200` 和原任务的当前状态。两者均返回 `{job_id, status}`。 |
 | `GET /jobs` | 可选 `cursor`、`limit`。 | `200`，`{items, next_cursor}`。每项含 `job_id`、`display_title`、`source_lang`、`target_lang`、`created_at` 和 `status`。 |
 | `GET /jobs/{job_id}` | 路径中的任务 ID。 | `200`，任务详情、阶段、段落进度、失败信息和可下载格式。 |
+| `DELETE /jobs/{job_id}` | 当前会话，无请求体。 | 任一状态均可删除。成功返回 `204` 空响应。未登录返回 `401`，不存在、已删除或属于其他账号均返回 `404 JOB_NOT_FOUND`。事务内移除该任务、章段、成品登记和关联上传，提交后清理文件。运行中的 Worker 后续写入失去租约，已发出的翻译请求可能仍消耗额度。 |
 | `GET /jobs/{job_id}/preview` | 可选 `chapter_order`、`page`、`page_size`。 | `200`，`{chapters, chapter_order, page, page_size, total_paragraphs, paragraphs}`。 |
 | `POST /jobs/{job_id}/retry` | 路径中的原任务 ID。 | `202`，`{job_id, status}`，沿用原任务 ID。 |
 | `GET /jobs/{job_id}/download` | 必填查询参数 `format`，取 `epub` 或 `pdf`。 | `200`，文件流，设置对应的 `Content-Type` 和 `Content-Disposition: attachment`。 |

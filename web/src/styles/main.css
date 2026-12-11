@@ -115,16 +115,16 @@ h2 { font-size: 1.5rem; } h3 { font-size: 1.45rem; }
 .rail .brand-link { padding: 5px 7px 32px; border-bottom: 1px solid #466254; }
 .rail nav { display: grid; gap: 7px; margin-top: 25px; }
 .rail nav a { display: flex; align-items: center; gap: 12px; text-decoration: none; padding: 12px 14px; border-radius: 5px; font-weight: 500; color: #dfe8d9; }
-.rail nav a:hover, .account button:hover { background: #315548; }
+.rail nav a:hover, .account-link:hover, .account button:hover { background: #315548; }
 .rail nav a.selected { background: var(--nav-active); color: #1c4236; }
 .rail nav svg { width: 19px; }
-.account { margin-top: auto; position: relative; border-top: 1px solid #466254; padding-top: 18px; }
-.account summary { list-style: none; display: flex; align-items: center; gap: 9px; cursor: pointer; }
-.account summary::-webkit-details-marker { display: none; }
-.account summary > svg { margin-left: auto; flex: none; }
-.account-name { overflow-wrap: anywhere; min-width: 0; }
+.account { margin-top: auto; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px; border-top: 1px solid #466254; padding-top: 18px; }
+.account-link { display: flex; align-items: center; gap: 9px; min-height: 44px; padding: 4px; color: inherit; border-radius: 5px; text-decoration: none; }
+.account-link[aria-current="page"] .avatar { box-shadow: 0 0 0 2px var(--nav-active); }
+.account-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.account p { grid-column: 1/-1; }
 .avatar { display: grid; place-items: center; flex: none; width: 31px; height: 31px; border-radius: 50%; background: #3c6252; font-family: Georgia,serif; }
-.account button { width: 100%; border: 0; margin-top: 8px; color: white; background: #2a503f; }
+.account button { width: 44px; height: 44px; padding: 0; border: 0; color: inherit; background: transparent; }
 .content { width: 100%; max-width: 1240px; margin-inline: auto; padding: clamp(32px,5.5vw,88px); min-width: 0; }
 .page-heading { display: flex; justify-content: space-between; align-items: center; gap: 20px; padding-bottom: 27px; border-bottom: 1px solid var(--line); margin-bottom: 32px; }
 .page-heading .primary { flex: none; }
@@ -178,6 +178,10 @@ select { min-width: 0; max-width: 100%; padding: 7px; color: var(--ink); backgro
 .connection-page { width: min(90%, 560px); margin: 12vh auto; }
 .connection-page h1, .connection-page p { margin: 20px 0; }
 [data-theme="dark"] .still-life { background: radial-gradient(ellipse at 60% 37%, #4c5744, #3a493b 44%, #293d33); }
+.recovery-questions { margin: 20px 0; padding: 12px 16px 16px; border: 1px solid var(--line); border-radius: 6px; min-width: 0; }
+.recovery-questions legend { padding-inline: 4px; font-weight: 600; }
+.recovery-questions .field input { width: 100%; }
+.forgot-link { display: inline-block; margin-top: 12px; }
 .auth-actions, .settings-link, .settings-return { display: flex; align-items: center; gap: 7px; }
 .auth-actions { gap: clamp(12px, 3vw, 32px); }
 .settings-link, .settings-return { font-size: .9rem; text-decoration: none; }
@@ -223,7 +227,8 @@ select { min-width: 0; max-width: 100%; padding: 7px; color: var(--ink); backgro
   .rail nav { grid-column: 1/-1; grid-row: 2; margin: 0; display: flex; flex-wrap: wrap; }
   .rail nav a { font-size: .91rem; padding: 6px 12px; }
   .account { grid-area: 1/2; border: 0; padding: 0; margin: 0; max-width: 40vw; }
-  .account details[open] button { position: absolute; right: 0; z-index: 2; min-width: 118px; }
+  .account-link { min-width: 44px; justify-content: center; }
+  .account-name { display: none; }
   .content { padding: 26px 18px 50px; }
   .page-heading { align-items: flex-start; flex-wrap: wrap; margin-bottom: 20px; padding-bottom: 20px; }
   .book-row { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 4px 10px; padding: 14px 0; }

@@ -3,6 +3,8 @@ import { locale } from '../composables/usePreferences'
 import { t } from './messages'
 
 const errors: Record<string, string> = {
+  RECOVERY_FAILED: 'Unable to reset the password. Check the username and all three answers, or try again later.',
+  INVALID_CURRENT_PASSWORD: 'The current password is incorrect.',
   INVALID_CREDENTIALS: 'Incorrect username or password.',
   AUTH_REQUIRED: 'Please sign in to continue.',
   ORIGIN_NOT_ALLOWED: 'This site is not allowed to send this request.',

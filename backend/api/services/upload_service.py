@@ -5,6 +5,7 @@
 
 """流式保存原书，通过预检后发布文件并登记上传记录。"""
 
+import hashlib
 import sys
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -34,7 +35,8 @@ _MESSAGES = {
 }
 
 
-def _copy_source(source: BinaryIO, target: BinaryIO, limit: int) -> int:
+def _copy_source(source: BinaryIO, target: BinaryIO, limit: int) -> tuple[int, bytes]:
+    digest = hashlib.sha256()
     size = 0
     while chunk := source.read(CHUNK_SIZE):
         size += len(chunk)
@@ -42,8 +44,9 @@ def _copy_source(source: BinaryIO, target: BinaryIO, limit: int) -> int:
             raise ApiError(
                 413, ErrorCode.FILE_TOO_LARGE, "文件过大，请选择较小的文件。"
             )
+        digest.update(chunk)
         target.write(chunk)
-    return size
+    return size, digest.digest()
 
 
 async def create_upload(
@@ -70,7 +73,7 @@ async def create_upload(
     with TemporaryDirectory(dir=target.parent) as staging:
         path = Path(staging) / "source.part"
         with path.open("xb") as temp:
-            size = await to_thread.run_sync(
+            size, digest = await to_thread.run_sync(
                 _copy_source, file.file, temp, settings.max_upload_bytes
             )
         try:
@@ -105,6 +108,7 @@ async def create_upload(
             source_storage_key=storage_key,
             input_format=input_format,
             size_bytes=size,
+            sha256=digest,
             expires_at=expires_at,
         )
         path.replace(target)

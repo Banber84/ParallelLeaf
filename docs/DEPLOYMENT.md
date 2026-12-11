@@ -65,4 +65,6 @@ docker compose up -d --no-deps worker
    构建默认面向 `linux/amd64`。ARM64 主机在仓库级 Actions Variables 中设置 `STAGING_PLATFORM=linux/arm64`。如果主机只能从局域网访问，在局域网内为此部署作业配置专用的自托管 runner，并在仓库级变量 `STAGING_DEPLOY_RUNNER` 指定其标签。该 runner 需能使用 Docker、Bash、tar、gzip、SSH 客户端和 GitHub CLI，也需能访问构建所用的镜像仓库和依赖源。
 3. 推送或合入一项改动到 `develop`，在 GitHub Actions 查看 CI 和 Deploy staging。Runner 用提交 SHA 标记两个应用镜像，并将压缩镜像保存为保留一天的 Actions 产物。工作流先检查测试主机上已加载 MySQL 镜像，再下载和导入应用镜像并执行 Compose 更新。
 
-[测试环境 Compose 配置](../compose.staging.yaml)使用独立项目名 `parallelleaf-staging` 和相应的数据卷，关闭 MySQL 的宿主机端口映射，Worker 使用固定译文。每次部署通过 Web 入口注册新验收账号、创建一条样书任务，并验证双语预览和两个下载文件。这些记录保存在测试数据库。成功部署的提交 SHA 记录在服务器部署目录的 `.deployed-sha`。启动或验收失败时，Actions 输出 Compose 状态和服务日志，数据库迁移后的回退仍需按上节的兼容性和备份要求处理。
+[测试环境 Compose 配置](../compose.staging.yaml)使用独立项目名 `parallelleaf-staging` 和相应的数据卷，并关闭 MySQL 的宿主机端口映射。Worker 每次部署都读取服务器部署目录下的 `.env`。填有 `DEEPL_AUTH_KEY` 时使用 DeepL，留空时使用样书固定译文。
+
+每次部署通过 Web 入口注册新验收账号、创建一条样书任务，并验证双语预览和两个下载文件。配置 DeepL 时，这次验收也会调用实际翻译接口。验收记录保存在测试数据库，成功部署的提交 SHA 记录在服务器部署目录的 `.deployed-sha`。启动或验收失败时，Actions 输出 Compose 状态和服务日志，数据库迁移后的回退仍需按上节的兼容性和备份要求处理。

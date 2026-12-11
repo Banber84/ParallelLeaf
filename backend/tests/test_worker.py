@@ -17,9 +17,10 @@ from defusedxml.ElementTree import fromstring
 from ebooklib import epub
 from filelock import FileLock
 
+from worker.exporters import bilingual_body
 from worker.parsers import parse_book
 from worker.pipeline import run_book
-from worker.translation import batches, deepl_translator, pieces
+from worker.translation import batches, deepl_translator, pieces, translate_filtered
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -139,6 +140,36 @@ class WorkerTests(unittest.TestCase):
             "损坏的 PDF 已修复", (self.output / "book.pdf").read_bytes()[:5], b"%PDF-"
         )
 
+    def test_epub_pairs(self):
+        """章节引用同一样式表，原译文顺序、语言和分页提示随成品保存。"""
+        self.run_job()
+        with ZipFile(self.output / "book.epub") as book:
+            package = fromstring(book.read("EPUB/content.opf"))
+            styles = [
+                item for item in package.findall(".//{*}item")
+                if item.get("media-type") == "text/css"
+            ]
+            self.assertEqual(len(styles), 1)
+            href = styles[0].attrib["href"]
+            self.assertTrue(book.read("EPUB/" + href))
+            for index, chapter in enumerate(self.chapters, 1):
+                page = fromstring(book.read(f"EPUB/chapter-{index}.xhtml"))
+                link = page.find(".//{*}link[@rel='stylesheet']")
+                self.assertEqual(link.get("href"), href)
+                groups = page.findall(".//{*}div[@class='pair short']")
+                for group, source in zip(groups, chapter.paragraphs, strict=True):
+                    self.assertEqual(
+                        [(p.get("lang"), p.text) for p in group],
+                        [("en", source), ("zh-Hans", self.mapping[source])],
+                    )
+        source = "Salt & spray <at sea>. " * 40
+        target = "风浪中的航程。" * 30
+        content = bilingual_body("A & B", [(source, target)])
+        body = fromstring(f"<body>{content}</body>")
+        group = body.find("div")
+        self.check("长段允许跨页", group.get("class"), "pair")
+        self.assertEqual([p.text for p in group], [source, target])
+
     def test_resume_translation(self):
         """翻译响应缺项时保留已提交批次"""
         calls = Mock(side_effect=[self.translate(self.chapters[0].paragraphs), []])
@@ -206,13 +237,37 @@ class WorkerTests(unittest.TestCase):
                 ["Hello"], source_lang="EN", target_lang="ZH-HANS"
             )
 
+    def test_filtered_translation(self):
+        """混排保留外文、符号与原顺序，纯非英文段落不发请求。"""
+        translate = Mock(return_value=["咖啡馆", "第 12 步"])
+        result = translate_filtered(["Café 中文🙂 Step 12", "中文 42", "—"], translate)
+        self.assertEqual(result, ["咖啡馆 中文🙂 第 12 步", "中文 42", "—"])
+        translate.assert_called_once_with(["Café", "Step 12"])
+        translate.reset_mock()
+        self.assertEqual(translate_filtered(["雨。", "123"], translate), ["雨。", "123"])
+        translate.assert_not_called()
+
     def test_long_pdf(self):
         """长段跨页与连续英文字符换行"""
         source = ("A sentence about the sea. " * 320) + "a" * 200 + "END"
         self.source = self.root / "long.txt"
         self.source.write_text(source, encoding="utf-8")
-        self.run_job(lambda texts: ["漫长的旅程。" * 160 for _ in texts])
+        target = "漫长的旅程。" * 160
+        self.run_job(lambda texts: [target for _ in texts])
         with pymupdf.open(self.output / "book.pdf") as doc:
-            result = "".join("".join(page.get_text().split()) for page in doc)
+            left, right = [], []
+            for page in doc:
+                self.assertGreater(page.rect.width, page.rect.height)
+                for x0, _, _, _, word, *_ in page.get_text("words"):
+                    (left if x0 < 452 else right).append(word)
             self.check("长段跨页", len(doc) > 1, True)
-            self.check("完整保留长段正文", "".join(source.split()) in result, True)
+            self.check(
+                "左栏完整保留长段正文",
+                "".join(left) == "第1章" + "".join(source.split()),
+                True,
+            )
+            self.check(
+                "右栏完整保留译文",
+                "".join(right) == target * len(list(pieces(source))),
+                True,
+            )

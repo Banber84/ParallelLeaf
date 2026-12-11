@@ -77,7 +77,7 @@ def check_sample(origin, sample):
         "username": "CI_" + secrets.token_hex(8),
         "password": "Smoke1_" + secrets.token_hex(12),
     }
-    session.post("/auth/register", 201, credentials)
+    session.post("/auth/register", 201, {**credentials, "answers": [secrets.token_hex(12) for _ in range(3)]})
     session.post("/auth/login", 200, credentials)
     upload_id = session.upload(sample)
     job_id = session.post("/jobs", 202, {"upload_id": upload_id})["job_id"]

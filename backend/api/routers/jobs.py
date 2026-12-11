@@ -27,7 +27,7 @@ router = APIRouter(tags=["jobs"])
     "/jobs",
     status_code=202,
     response_model=JobCreateResponse,
-    responses={200: {"description": "重复提交同一上传，返回原任务当前状态。"}},
+    responses={200: {"description": "同一上传或同账号相同原书及语言方向已受理，返回原任务当前状态。"}},
 )
 def create_job(
     payload: JobCreateRequest,
@@ -60,6 +60,17 @@ def get_detail(
 ) -> JobDetail:
     """返回任务详情。"""
     return job_service.get_detail(job_id, user, repos)
+
+
+@router.delete("/jobs/{job_id}", status_code=204, response_class=Response)
+def delete_job(
+    job_id: str,
+    user: UserRecord = Depends(get_current_user),
+    repos: Repositories = Depends(get_repositories),
+) -> Response:
+    """永久删除本人的单条任务、原书和成品。"""
+    job_service.delete_job(job_id, user, repos)
+    return Response(status_code=204)
 
 
 @router.get("/jobs/{job_id}/preview", response_model=PreviewResponse)

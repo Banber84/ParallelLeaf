@@ -19,6 +19,16 @@ class UserRecord:
     id: int
     username: str
     password_hash: str
+    nickname: str = ""
+    bio: str = ""
+
+
+@dataclass
+class DeletedFiles:
+    """数据库删除事务提交后可移除的原书和任务成品目录。"""
+
+    upload_keys: list[str]
+    job_ids: list[str]
 
 
 @dataclass
@@ -32,6 +42,7 @@ class UploadRecord:
     input_format: str
     size_bytes: int
     expires_at: datetime
+    sha256: bytes | None = None
 
 
 @dataclass
@@ -57,7 +68,13 @@ class JobRecord:
 class UserRepository(Protocol):
     """账号持久化接口。"""
 
-    def create(self, username: str, password_hash: str) -> UserRecord: ...
+    def create(self, username: str, password_hash: str, answers_hash: str | None = None) -> UserRecord: ...
+
+    def reset_password(self, username: str, answers: str, new_password: str, expected_user_id: int | None = None) -> bool: ...
+
+    def update_profile(self, user_id: int, nickname: str, bio: str) -> None: ...
+
+    def delete_account(self, user_id: int, password: str) -> DeletedFiles: ...
 
     def get_by_username(self, username: str) -> UserRecord | None: ...
 
@@ -67,7 +84,7 @@ class UserRepository(Protocol):
 class SessionRepository(Protocol):
     """会话持久化接口，只保存令牌摘要。"""
 
-    def create(self, token_hash: bytes, user_id: int, expires_at: datetime) -> None: ...
+    def create(self, token_hash: bytes, user_id: int, expires_at: datetime, expected_hash: str) -> bool: ...
 
     def find_user_id(self, token_hash: bytes) -> int | None: ...
 
@@ -86,7 +103,7 @@ class JobRepository(Protocol):
     """任务持久化接口。"""
 
     def create_once(
-        self, candidate: JobRecord, expires_at: datetime
+        self, candidate: JobRecord, upload: UploadRecord
     ) -> tuple[JobRecord, bool]:
         """原子地返回原任务，或为仍有效的上传创建任务。"""
         ...
@@ -96,6 +113,10 @@ class JobRepository(Protocol):
     def list(
         self, user_id: int, cursor: str | None, limit: int
     ) -> tuple[list[JobRecord], str | None]: ...
+
+    def delete(self, job_id: str, user_id: int) -> DeletedFiles:
+        """删除本人的任务及其上传，返回已解除引用的文件。"""
+        ...
 
     def set_pending(self, job_id: str, user_id: int) -> JobRecord: ...
 

@@ -59,9 +59,10 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
             )
         )
         self.credentials = {"username": "Reader01", "password": "Sample123"}
+        self.answers = ["Book", "Place", "Hero"]
         for action, status in [("register", 201), ("login", 200)]:
             response = await self.client.post(
-                f"{PREFIX}/auth/{action}", json=self.credentials
+                f"{PREFIX}/auth/{action}", json={**self.credentials, "answers": self.answers} if action == "register" else self.credentials
             )
             self.assertEqual(response.status_code, status)
 
@@ -76,9 +77,9 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
             f"{PREFIX}/job-uploads", files={"file": (name, data)}
         )
 
-    async def new_upload(self):
+    async def new_upload(self, data=b"Chapter one"):
         """创建可用于任务接口的有效 TXT 上传。"""
-        result = await self.upload("sample.txt", b"Chapter one")
+        result = await self.upload("sample.txt", data)
         self.assertEqual(result.status_code, 201, result.text)
         return result.json()["upload_id"]
 
@@ -97,6 +98,9 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
             len({r.json()["job_id"] for r in replies}),
             1,
         )
+        duplicate = await self.upload("renamed.txt", b"Chapter one")
+        hit = await self.client.post(f"{PREFIX}/jobs", json={"upload_id": duplicate.json()["upload_id"]})
+        self.check_equal("相同字节的另一次上传命中原任务", (hit.status_code, hit.json()), (200, replies[0].json()))
         expired = datetime.now(UTC) - timedelta(seconds=1)
         self.repos.uploads.get(upload_id, 1).expires_at = expired
         repeated = await self.client.post(f"{PREFIX}/jobs", json=body)
@@ -113,12 +117,30 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
             (404, "UPLOAD_NOT_FOUND"),
         )
 
+    async def test_delete_job(self):
+        """删除任务后原上传失效，重新上传相同内容可创建新任务。"""
+        upload = await self.new_upload()
+        created = await self.client.post(f"{PREFIX}/jobs", json={"upload_id": upload})
+        job_id = created.json()["job_id"]
+        path = f"{PREFIX}/jobs/{job_id}"
+        forbidden = await self.client.delete(path, headers={"Origin": "https://other.test"})
+        self.check_equal("跨来源删除被拒绝", forbidden.status_code, 403)
+        deleted = await self.client.delete(path)
+        self.check_equal("删除排队任务", (deleted.status_code, deleted.content), (204, b""))
+        self.check_equal("已删除任务再次删除", (await self.client.delete(path)).status_code, 404)
+        self.check_equal("原书已清理", list(self.root.rglob(f"{upload}.txt")), [])
+        old = await self.client.post(f"{PREFIX}/jobs", json={"upload_id": upload})
+        self.assertEqual(old.status_code, 404)
+        fresh = await self.client.post(f"{PREFIX}/jobs", json={"upload_id": await self.new_upload()})
+        self.assertEqual(fresh.status_code, 202)
+        self.assertNotEqual(fresh.json()["job_id"], job_id)
+
     async def test_pagination_and_accounts(self):
         """历史分页与账号隔离"""
         ids = []
-        for _ in range(2):
+        for data in (b"First book", b"Second book"):
             result = await self.client.post(
-                f"{PREFIX}/jobs", json={"upload_id": await self.new_upload()}
+                f"{PREFIX}/jobs", json={"upload_id": await self.new_upload(data)}
             )
             ids.append(result.json()["job_id"])
         first = (await self.client.get(f"{PREFIX}/jobs", params={"limit": 1})).json()
@@ -149,7 +171,7 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
         other = {**self.credentials, "username": "reader01"}
         self.check_equal(
             "注册仅大小写不同的用户名",
-            (await self.client.post(f"{PREFIX}/auth/register", json=other)).status_code,
+            (await self.client.post(f"{PREFIX}/auth/register", json={**other, "answers": self.answers})).status_code,
             201,
         )
         await self.client.post(f"{PREFIX}/auth/login", json=other)
@@ -175,7 +197,7 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
         for username in allowed:
             with self.subTest(username=username):
                 response = await self.client.post(
-                    f"{PREFIX}/auth/register", json={**self.credentials, "username": username}
+                    f"{PREFIX}/auth/register", json={**self.credentials, "username": username, "answers": self.answers}
                 )
                 self.assertEqual(response.status_code, 201)
                 self.assertEqual(response.json()["username"], username)
@@ -187,10 +209,34 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
                          " a", "a ", "a\n", "汉字", "a" * 65):
             with self.subTest(username=username):
                 response = await self.client.post(
-                    f"{PREFIX}/auth/register", json={**self.credentials, "username": username}
+                    f"{PREFIX}/auth/register", json={**self.credentials, "username": username, "answers": self.answers}
                 )
                 self.assertEqual(response.status_code, 422)
                 self.assertEqual(response.json()["error"]["code"], "INVALID_USERNAME")
+
+    async def test_recovery_requires_three_answers(self):
+        """注册必须设置三个非空答案，找回仅接受整组答案。"""
+        for answers in ([], ["a", "b"], ["a", " ", "c"], ["a", "b", "c", "d"]):
+            response = await self.client.post(f"{PREFIX}/auth/register", json={
+                "username": "NoAnswers", "password": "Valid123", "answers": answers,
+            })
+            self.assertEqual(response.status_code, 422)
+        endpoint = f"{PREFIX}/auth/reset-password"
+        body = {"username": self.credentials["username"], "new_password": "NewBook123",
+                "answers": self.answers}
+        failed = await self.client.post(endpoint, json={**body, "answers": ["Book", "Place", "hero"]})
+        unknown = await self.client.post(endpoint, json={**body, "username": "Nobody"})
+        self.assertEqual(failed.status_code, 400)
+        self.assertEqual(failed.json(), unknown.json())
+        self.assertEqual((await self.client.get(f"{PREFIX}/auth/me")).status_code, 200)
+        self.assertEqual((await self.client.post(endpoint, json={**body, "new_password": "weak"})).status_code, 422)
+        success = await self.client.post(endpoint, json={**body, "answers": ["  Book", "Place  ", "Hero"]})
+        self.assertEqual(success.status_code, 204)
+        self.assertEqual((await self.client.get(f"{PREFIX}/auth/me")).status_code, 401)
+        self.assertEqual((await self.client.post(f"{PREFIX}/auth/login", json=self.credentials)).status_code, 401)
+        self.assertEqual((await self.client.post(f"{PREFIX}/auth/login", json={
+            **self.credentials, "password": body["new_password"],
+        })).status_code, 200)
 
     async def test_legacy_username_login(self):
         """旧规则下注册的账号仍可按原用户名登录。"""
