@@ -7,12 +7,14 @@ import { serviceMessage } from '../i18n/errors'
 import { download, retryJob, type Format } from '../api/jobs'
 import { ApiError, errorText } from '../api/client'
 import { useJobPolling } from '../composables/useJobPolling'
+import { useJobTrash } from '../composables/useJobTrash'
 import BilingualPreview from '../components/BilingualPreview.vue'
 import BranchProgress from '../components/BranchProgress.vue'
 import JobStatus from '../components/JobStatus.vue'
 
 const props = defineProps<{ jobId: string }>()
 const { job, error, missing, refresh } = useJobPolling(props.jobId)
+const { ids: trashed, setTrashed, storageError } = useJobTrash()
 const reusedJob = window.history.state?.reusedJob === true
 const retrying = ref(false)
 const retryError = ref('')
@@ -63,7 +65,12 @@ async function save(format: Format) {
   <div v-else-if="error" class="notice error" role="alert">{{ error }} <button @click="refresh">{{ t('重新连接') }}</button></div>
   <p v-else-if="!job" role="status">{{ t('正在读取任务…') }}</p>
   <template v-if="job">
-    <p v-if="reusedJob" class="notice" role="status">{{ t('这份文件已有翻译任务，已打开原任务。') }}</p>
+    <div v-if="trashed.has(jobId)" class="notice" role="status">
+      {{ t('此任务在当前浏览器的回收站中。') }}
+      <button class="text-button" @click="setTrashed(jobId, false)">{{ t('恢复') }}</button>
+      <p v-if="storageError" class="error" role="alert">{{ t('无法读写回收站，请允许浏览器保存本地数据后重试。') }}</p>
+    </div>
+    <p v-else-if="reusedJob" class="notice" role="status">{{ t('这份文件已有翻译任务，已打开原任务。') }}</p>
     <header class="detail-heading"><JobStatus :status="job.status" /><h1>{{ job.title }}</h1>
       <p class="meta">{{ t('英语 → 中文') }} <span>{{ t('任务 ID') }} · {{ job.jobId }}</span></p></header>
     <div v-if="job.status !== 'succeeded' || finishing" :class="{ finishing }"

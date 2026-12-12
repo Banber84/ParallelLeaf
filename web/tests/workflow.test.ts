@@ -8,6 +8,7 @@ import HistoryView from '../src/views/HistoryView.vue'
 import DetailView from '../src/views/DetailView.vue'
 import BilingualPreview from '../src/components/BilingualPreview.vue'
 import FilePicker from '../src/components/FilePicker.vue'
+import { useSession } from '../src/composables/useSession'
 
 const http = vi.fn<typeof fetch>()
 const wrappers: VueWrapper[] = []
@@ -196,50 +197,287 @@ it('长目录可展开，单语阅读跨章保留，章末与书末操作互斥'
 })
 
 describe('翻译历史', () => {
-  async function openHistory(status = 'succeeded') {
-    http.mockResolvedValueOnce(response({ items: [
-      { ...row, status }, { ...row, job_id: 'job-b', display_title: 'Other', status: 'succeeded' },
-    ], next_cursor: null }))
+  const { user } = useSession()
+  const account = { userId: 'user-a', username: 'Reader', nickname: '', bio: '' }
+  beforeEach(() => { user.value = account })
+  afterEach(() => { user.value = null })
+
+  const books = [
+    { ...row, status: 'succeeded' },
+    { ...row, job_id: 'job-b', display_title: 'Other', status: 'succeeded' },
+  ]
+  async function openHistory(items = books, total?: number, cursor: string | null = null) {
+    http.mockResolvedValueOnce(response({ items, total, next_cursor: cursor }))
     const wrapper = mount(HistoryView, { global: { stubs: { RouterLink: { props: ['to'], template: '<a><slot /></a>' } } } })
     wrappers.push(wrapper)
     await flushPromises()
     return wrapper
   }
 
-  it('取消确认后保留任务，只发送列表查询', async () => {
-    vi.stubGlobal('confirm', vi.fn(() => false))
-    const wrapper = await openHistory()
-    await wrapper.get('.delete-job').trigger('click')
-    expect(http).toHaveBeenCalledTimes(1)
-    expect(wrapper.findAll('.library-entry')).toHaveLength(2)
+  function expectLeaves(colored: number, { falling = 0, ground = 0, returning = 0, fading = 0 } = {}) {
+    const tree = document.querySelector('.history-tree')
+    expect(tree).not.toBeNull()
+    expect(tree!.querySelectorAll('.tree-leaf.colored')).toHaveLength(colored)
+    for (const [state, count] of Object.entries({ falling, ground, returning, fading })) {
+      expect(tree!.querySelectorAll('.' + state + '-leaf'), state).toHaveLength(count)
+    }
+  }
+
+  async function finishLeaf(state: 'falling' | 'returning' | 'fading', event = 'animationend') {
+    document.querySelector('.history-tree .' + state + '-leaf')!.dispatchEvent(new Event(event))
+    await flushPromises()
+  }
+
+  it('空历史没有着色叶片，离开页面后移除背景树', async () => {
+    const wrapper = await openHistory([], 0)
+    expect(wrapper.find('.empty-state').exists()).toBe(true)
+    expectLeaves(0)
+    wrappers.pop()?.unmount()
+    expect(document.querySelector('.history-tree')).toBeNull()
   })
 
-  it.each([204, 404])('删除失败保留原行，重试收到 %i 后只移除对应任务', async status => {
-    vi.stubGlobal('confirm', vi.fn(() => true))
-    const wrapper = await openHistory()
-    http.mockResolvedValueOnce(response({ error: { code: 'SERVER_ERROR', message: '服务暂不可用' } }, 503))
+  it('按账号总数着色，加载下一页不重复增加叶片', async () => {
+    const items = Array.from({ length: 20 }, (_, i) => ({ ...books[0], job_id: 'page-' + i }))
+    const wrapper = await openHistory(items, 22, 'next')
+    expectLeaves(22)
+    http.mockResolvedValueOnce(response({ items: books, total: 22, next_cursor: null }))
+    await wrapper.get('.more').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.library-entry')).toHaveLength(22)
+    expectLeaves(22)
+  })
+
+  it('首页任务全部移入回收站后自动加载下一页，着色只计书架任务', async () => {
+    const wrapper = await openHistory([books[0]], 2, 'next')
+    http.mockResolvedValueOnce(response({ items: [books[1]], total: 2, next_cursor: null }))
     await wrapper.get('.delete-job').trigger('click')
     await flushPromises()
+    expect(http.mock.calls.map(([url]) => url)).toEqual(['/api/v1/jobs?limit=20', '/api/v1/jobs?limit=20&cursor=next'])
+    expect(wrapper.get('.row-title').text()).toContain('Other')
+    expectLeaves(1, { falling: 1 })
+  })
+
+  it('轮询和永久删除同时确认任务消失时，同一片落叶只淡出一次', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    vi.stubGlobal('confirm', () => true)
+    const wrapper = await openHistory([{ ...books[0], status: 'running' }, books[1]], 2)
+    let finishPoll!: (value: Response) => void
+    let finishDelete!: (value: Response) => void
+    http.mockImplementationOnce(() => new Promise<Response>(resolve => { finishPoll = resolve }))
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { finishDelete = resolve }))
+    await vi.advanceTimersByTimeAsync(2000)
+    await wrapper.get('.delete-job').trigger('click')
+    expectLeaves(1, { falling: 1 })
+    await wrapper.get('.show-trash').trigger('click')
+    await wrapper.get('.purge-job').trigger('click')
+    expectLeaves(1, { falling: 1 })
+    finishPoll(response({ error: { code: 'JOB_NOT_FOUND', message: '任务不存在。' } }, 404))
+    await flushPromises()
+    finishDelete(new Response(null, { status: 204 }))
+    await flushPromises()
+    expect(wrapper.find('.library-entry').exists()).toBe(false)
+    expectLeaves(1, { fading: 1 })
+    await finishLeaf('fading')
+    expectLeaves(1)
+  })
+
+  it('树冠满色后连续移入回收站，落叶互不打断', async () => {
+    const items = Array.from({ length: 20 }, (_, i) => ({ ...books[0], job_id: 'page-' + i }))
+    const wrapper = await openHistory(items, 50, 'next')
+    expectLeaves(48)
+    for (const falling of [1, 2]) {
+      await wrapper.get('.delete-job').trigger('click')
+      await flushPromises()
+      expectLeaves(48, { falling })
+    }
+  })
+
+  it('恢复先移入的任务时，后一片叶子继续飘落并留在地上', async () => {
+    const wrapper = await openHistory(books, 2)
+    await wrapper.get('.delete-job').trigger('click')
+    await finishLeaf('falling')
+    await wrapper.get('.delete-job').trigger('click')
+    expectLeaves(0, { ground: 1, falling: 1 })
+    await wrapper.get('.show-trash').trigger('click')
+    const first = wrapper.findAll('.library-entry').find(entry => entry.text().includes('Harbor'))!
+    await first.get('.restore-job').trigger('click')
+    expect(wrapper.get('.row-title').text()).toContain('Other')
+    expectLeaves(1, { returning: 1, falling: 1 })
+    await finishLeaf('falling')
+    expectLeaves(1, { returning: 1, ground: 1 })
+    await finishLeaf('returning', 'animationcancel')
+    await wrapper.get('.show-library').trigger('click')
+    expectLeaves(1, { ground: 1 })
+  })
+
+  it('减少动态效果时移入、撤销和永久删除直接更新树冠和地面', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    vi.stubGlobal('confirm', () => true)
+    const wrapper = await openHistory([books[0]], 1)
+    expectLeaves(1)
+    await wrapper.get('.delete-job').trigger('click')
+    expect(wrapper.find('.empty-state').exists()).toBe(true)
+    expectLeaves(0, { ground: 1 })
+    await wrapper.get('.trash-undo button').trigger('click')
+    expectLeaves(1)
+    await wrapper.get('.delete-job').trigger('click')
+    await wrapper.get('.show-trash').trigger('click')
+    expectLeaves(0, { ground: 1 })
+    http.mockResolvedValueOnce(new Response(null, { status: 204 }))
+    await wrapper.get('.purge-job').trigger('click')
+    await flushPromises()
+    expectLeaves(0)
+  })
+
+  it('移入回收站无需确认，旧版接口按已加载的书架任务数着色，恢复后重新点亮', async () => {
+    const confirm = vi.fn(() => false)
+    vi.stubGlobal('confirm', confirm)
+    const wrapper = await openHistory()
+    await wrapper.get('.delete-job').trigger('click')
+    expect(confirm).not.toHaveBeenCalled()
+    expect(wrapper.findAll('.library-entry')).toHaveLength(1)
+    expect(wrapper.get('.row-title').text()).toContain('Other')
+    expectLeaves(1, { falling: 1 })
+    await finishLeaf('falling')
+    expectLeaves(1, { ground: 1 })
+    await wrapper.get('.show-trash').trigger('click')
+    expectLeaves(1, { ground: 1 })
+    expect(wrapper.findAll('.library-entry')).toHaveLength(1)
+    expect(wrapper.get('.library-entry').text()).toContain('Harbor')
+    await wrapper.get('.restore-job').trigger('click')
+    expect(wrapper.find('.library-entry').exists()).toBe(false)
+    expectLeaves(2, { returning: 1 })
+    await wrapper.get('.show-library').trigger('click')
+    await finishLeaf('returning')
+    expectLeaves(2)
     expect(wrapper.findAll('.library-entry')).toHaveLength(2)
+    expect(confirm).not.toHaveBeenCalled()
+    expect(http).toHaveBeenCalledTimes(1)
+  })
+
+  it('刷新后保留本地回收站，切换账号时相同的任务编号互不影响', async () => {
+    const wrapper = await openHistory(books, 2)
+    await wrapper.get('.delete-job').trigger('click')
+    wrappers.pop()?.unmount()
+    user.value = { ...account, userId: 'user-b', username: 'reader' }
+    const other = await openHistory(books, 2)
+    expect(other.findAll('.library-entry')).toHaveLength(2)
+    await other.get('.show-trash').trigger('click')
+    expect(other.find('.library-entry').exists()).toBe(false)
+    expectLeaves(2)
+    wrappers.pop()?.unmount()
+    user.value = account
+    const reopened = await openHistory(books, 2)
+    expect(reopened.findAll('.library-entry')).toHaveLength(1)
+    expect(reopened.get('.row-title').text()).toContain('Other')
+    expectLeaves(1, { ground: 1 })
+    await reopened.get('.show-trash').trigger('click')
+    expect(reopened.get('.library-entry').text()).toContain('Harbor')
+    expectLeaves(1, { ground: 1 })
+  })
+
+  it('取消永久删除后任务留在回收站，只发送列表查询', async () => {
+    const confirm = vi.fn(() => false)
+    vi.stubGlobal('confirm', confirm)
+    const wrapper = await openHistory(books, 2)
+    await wrapper.get('.delete-job').trigger('click')
+    await finishLeaf('falling')
+    await wrapper.get('.show-trash').trigger('click')
+    await wrapper.get('.purge-job').trigger('click')
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(http).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('.library-entry').text()).toContain('Harbor')
+    expectLeaves(1, { ground: 1 })
+  })
+
+  it('浏览器拒绝写入时任务留在书架上，不调用删除接口', async () => {
+    const wrapper = await openHistory(books, 2)
+    const denied = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota') })
+    try {
+      await wrapper.get('.delete-job').trigger('click')
+      expect(wrapper.get('[role=alert]').text()).toContain('无法读写回收站')
+      expect(wrapper.findAll('.library-entry')).toHaveLength(2)
+      expectLeaves(2)
+      expect(http).toHaveBeenCalledTimes(1)
+    } finally { denied.mockRestore() }
+  })
+
+  it('落叶途中可撤销，再次移入后永久删除前核对其他标签页的恢复操作', async () => {
+    const wrapper = await openHistory(books, 2)
+    await wrapper.get('.delete-job').trigger('click')
+    expect(JSON.parse(localStorage.getItem('parallelleaf.trash.user-a')!)).toEqual(['job-a'])
+    expectLeaves(1, { falling: 1 })
+    await wrapper.get('.trash-undo button').trigger('click')
+    expectLeaves(2, { returning: 1 })
+    expect(wrapper.findAll('.library-entry')).toHaveLength(2)
+    await wrapper.get('.delete-job').trigger('click')
+    expectLeaves(1, { falling: 1 })
+    await wrapper.get('.show-trash').trigger('click')
+    vi.stubGlobal('confirm', () => {
+      localStorage.removeItem('parallelleaf.trash.user-a')
+      return true
+    })
+    await wrapper.get('.purge-job').trigger('click')
+    await wrapper.get('.show-library').trigger('click')
+    expect(wrapper.findAll('.library-entry')).toHaveLength(2)
+    expect(http).toHaveBeenCalledTimes(1)
+  })
+
+  it('刷新后从后续页找回回收站任务，只在末页清理失效编号', async () => {
+    localStorage.setItem('parallelleaf.trash.user-a', JSON.stringify(['job-b', 'gone']))
+    const wrapper = await openHistory([books[0]], 2, 'next')
+    expect(document.querySelectorAll('.history-tree .tree-leaf.colored')).toHaveLength(1)
+    http.mockResolvedValueOnce(response({ items: [books[1]], total: 2, next_cursor: null }))
+    await wrapper.get('.show-trash').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.row-title').text()).toContain('Other')
+    expect(JSON.parse(localStorage.getItem('parallelleaf.trash.user-a')!)).toEqual(['job-b'])
+    expect(document.querySelectorAll('.history-tree .tree-leaf.colored')).toHaveLength(1)
+    expect(document.querySelectorAll('.history-tree .ground-leaf')).toHaveLength(1)
+  })
+
+  it.each([
+    { status: 204, event: 'animationend' },
+    { status: 404, event: 'animationcancel' },
+  ])('永久删除失败后保留地面叶片，重试收到 $status 后叶片淡出', async ({ status, event }) => {
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    const wrapper = await openHistory(books, 2)
+    await wrapper.get('.delete-job').trigger('click')
+    expectLeaves(1, { falling: 1 })
+    await finishLeaf('falling', event)
+    await wrapper.get('.show-trash').trigger('click')
+    expectLeaves(1, { ground: 1 })
+    http.mockResolvedValueOnce(response({ error: { code: 'SERVER_ERROR', message: '服务暂不可用' } }, 503))
+    await wrapper.get('.purge-job').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.library-entry')).toHaveLength(1)
+    expectLeaves(1, { ground: 1 })
     expect(wrapper.get('.library-entry [role=alert]').text()).toContain('服务暂不可用')
     http.mockResolvedValueOnce(status === 204 ? new Response(null, { status }) :
       response({ error: { code: 'JOB_NOT_FOUND', message: '任务不存在。' } }, status))
-    await wrapper.get('.delete-job').trigger('click')
+    await wrapper.get('.purge-job').trigger('click')
     await flushPromises()
     expect(http.mock.calls.slice(1).map(([url, init]) => [url, init?.method])).toEqual([
       ['/api/v1/jobs/job-a', 'DELETE'], ['/api/v1/jobs/job-a', 'DELETE'],
     ])
+    expect(wrapper.find('.library-entry').exists()).toBe(false)
+    expectLeaves(1, { fading: 1 })
+    await wrapper.get('.show-library').trigger('click')
     expect(wrapper.findAll('.library-entry')).toHaveLength(1)
     expect(wrapper.get('.row-title').text()).toContain('Other')
+    await finishLeaf('fading', event)
+    expectLeaves(1)
   })
 
   it('活动任务完成后自动开放预览并停止查询', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const wrapper = await openHistory('pending')
+    const wrapper = await openHistory([{ ...row, status: 'pending' }, books[1]])
     http.mockResolvedValueOnce(response({ ...row, status: 'succeeded' }))
     expect(wrapper.findAll('.preview-link')).toHaveLength(1)
+    expectLeaves(2)
     await vi.advanceTimersByTimeAsync(2000)
     expect(wrapper.findAll('.preview-link')).toHaveLength(2)
+    expectLeaves(2)
     await vi.advanceTimersByTimeAsync(6000)
     expect(http.mock.calls.map(([url]) => url)).toEqual(['/api/v1/jobs?limit=20', '/api/v1/jobs/job-a'])
   })
