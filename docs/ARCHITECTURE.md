@@ -293,7 +293,7 @@ erDiagram
 | `GET /auth/me` | 当前会话 Cookie。 | `200`，`{user_id, username, nickname, bio}`。用于页面恢复登录状态。 |
 | `POST /job-uploads` | `multipart/form-data`，字段为 `file`。 | `201`，`{upload_id, original_filename, input_format, expires_at}`。 |
 | `POST /jobs` | JSON `upload_id`、`source_lang=en`、`target_lang=zh`。 | 首次返回 `202` 和 `pending`。重复确认同一上传，或同账号、同格式、同语言方向的有效上传命中原文件 SHA-256 时，返回 `200` 和原任务的当前状态。两者均返回 `{job_id, status}`。 |
-| `GET /jobs` | 可选 `cursor`、`limit`。 | `200`，`{items, next_cursor}`。每项含 `job_id`、`display_title`、`source_lang`、`target_lang`、`created_at` 和 `status`。 |
+| `GET /jobs` | 可选 `cursor`、`limit`。 | `200`，`{items, next_cursor, total}`。每项含 `job_id`、`display_title`、`source_lang`、`target_lang`、`created_at` 和 `status`。 |
 | `GET /jobs/{job_id}` | 路径中的任务 ID。 | `200`，任务详情、阶段、段落进度、失败信息和可下载格式。 |
 | `DELETE /jobs/{job_id}` | 当前会话，无请求体。 | 任一状态均可删除。成功返回 `204` 空响应。未登录返回 `401`，不存在、已删除或属于其他账号均返回 `404 JOB_NOT_FOUND`。事务内移除该任务、章段、成品登记和关联上传，提交后清理文件。运行中的 Worker 后续写入失去租约，已发出的翻译请求可能仍消耗额度。 |
 | `GET /jobs/{job_id}/preview` | 可选 `chapter_order`、`page`、`page_size`。 | `200`，`{chapters, chapter_order, page, page_size, total_paragraphs, paragraphs}`。 |
@@ -302,6 +302,7 @@ erDiagram
 
 - 文件预检用 HTTP 错误返回原因，页面在文件选择区直接显示。未使用的上传超过 `expires_at` 后，页面提示重新检查或选择文件。`POST /jobs` 只引用已检查的上传。 [FastAPI 表单与文件](https://fastapi.tiangolo.com/tutorial/request-forms-and-files/)
 - 历史按 `created_at DESC, id DESC` 返回，默认每页 20 条，`limit` 最大 100。`cursor` 为服务端生成的分页标记，包含上一页末项的排序信息。末页返回 `next_cursor: null`。
+- `total` 是当前账号的任务总数，包含所有状态，按本次查询时的记录统计，不受 `cursor` 和 `limit` 影响。没有任务时返回整数 `0`。删除任务后，下一次查询的总数不再包含该任务。
 - 预览默认选择第一章，从第 1 页开始。`page_size` 默认 50、最大 100，`total_paragraphs` 为当前章段数。`chapters` 每项含 `chapter_order` 和 `title`，`paragraphs` 每项含 `paragraph_order`、`source_text` 和 `target_text`。
 - 任务成功前，预览和下载返回 `409 JOB_NOT_READY`。下载的媒体类型分别为 `application/epub+zip` 和 `application/pdf`。浏览器只访问受保护的下载接口，接口响应不包含内部存储路径。
 

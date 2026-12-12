@@ -262,6 +262,7 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(self.client.get("auth/me").status_code, 401)
         first = device.get("jobs?limit=1").json()
         rest = device.get("jobs", params={"cursor": first["next_cursor"]}).json()
+        self.assertEqual((first["total"], rest["total"]), (len(ids), len(ids)))
         self.assertEqual(
             [r["job_id"] for r in first["items"] + rest["items"]], ids[::-1]
         )
@@ -559,10 +560,16 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(other.delete(path).json()["error"]["code"], "JOB_NOT_FOUND")
         self.assertEqual(self.client.get(path + "/download?format=pdf").status_code, 200)
         keep = self.create(self.upload("keep.txt", b"A different story.")).json()["job_id"]
+        first = self.client.get("jobs?limit=1").json()
+        self.assertEqual(first["total"], 2)
+        cursor = {"cursor": first["next_cursor"]}
+        self.assertEqual(other.get("jobs", params=cursor).json()["total"], 0)
         with ThreadPoolExecutor(2) as pool:
             replies = list(pool.map(self.client.delete, [path, path]))
         self.assertCountEqual([r.status_code for r in replies], [204, 404])
         self.assertEqual([j["job_id"] for j in self.client.get("jobs").json()["items"]], [keep])
+        rest = self.client.get("jobs", params=cursor).json()
+        self.assertEqual((rest["items"], rest["total"]), ([], 1))
         for endpoint in (path, path + "/preview", path + "/download?format=pdf"):
             self.assertEqual(self.client.get(endpoint).status_code, 404)
         self.assertEqual(self.client.post(path + "/retry").status_code, 404)

@@ -37,10 +37,11 @@ def connect(*, migration=False):
 
 
 @contextmanager
-def transaction():
-    """一次调用持有一个连接，提交结果未知时单独报告。"""
+def transaction(*, repeatable_read: bool = False):
+    """默认使用读已提交，需在多次查询间共用快照时启用可重复读。"""
     with connect() as connection, connection.cursor() as cursor:
-        cursor.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        isolation = "REPEATABLE READ" if repeatable_read else "READ COMMITTED"
+        cursor.execute("SET TRANSACTION ISOLATION LEVEL " + isolation)
         yield cursor
         try:
             connection.commit()

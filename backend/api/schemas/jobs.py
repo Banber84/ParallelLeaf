@@ -43,10 +43,11 @@ class JobSummary(BaseModel):
 
 
 class JobListResponse(BaseModel):
-    """个人历史分页响应。"""
+    """个人历史分页响应，total 统计当前账号所有状态的任务。"""
 
     items: list[JobSummary]
     next_cursor: str | None
+    total: int
 
 
 class JobError(BaseModel):

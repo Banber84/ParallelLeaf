@@ -278,24 +278,32 @@ class MySQLJobs:
             return _job(row) if row else None
 
     def list(self, user_id, cursor, limit):
-        """按时间和任务 ID 倒序读取一页个人历史。"""
+        """在同一快照内读取个人历史和总数，避免并发增删造成两者不一致。"""
         query = _JOB_DETAIL + "WHERE j.user_id=%s"
         args = [user_id]
         if cursor is not None:
             timestamp, job_id = parse_cursor(cursor)
             query += " AND (j.created_at,j.id) < (%s,%s)"
             args.extend((timestamp.astimezone(UTC), job_id))
-        with transaction() as cur:
+        with transaction(repeatable_read=True) as cur:
             cur.execute(
                 query + " ORDER BY j.created_at DESC,j.id DESC LIMIT %s",
                 (*args, limit + 1),
             )
             rows = cur.fetchall()
+            if cursor is None and len(rows) <= limit:
+                total = len(rows)
+            else:
+                cur.execute(
+                    "SELECT COUNT(*) AS total FROM translation_jobs WHERE user_id=%s",
+                    (user_id,),
+                )
+                total = cur.fetchone()["total"]
         page = [_job(row) for row in rows[:limit]]
         next_cursor = (
             make_cursor(page[-1].created_at, page[-1].id) if len(rows) > limit else None
         )
-        return page, next_cursor
+        return page, next_cursor, total
 
     def delete(self, job_id, user_id):
         """与同账号建任务串行，锁定目标任务后解除章段、成品和原书引用。"""

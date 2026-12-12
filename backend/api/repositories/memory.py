@@ -223,7 +223,8 @@ class MemoryJobRepository:
 
     def list(
         self, user_id: int, cursor: str | None, limit: int
-    ) -> tuple[list[JobRecord], str | None]:
+    ) -> tuple[list[JobRecord], str | None, int]:
+        """从当前账号的同一份任务列表中读取分页数据和总数。"""
         with self._lock:
             jobs = [job for job in self._jobs.values() if job.user_id == user_id]
         jobs.sort(key=lambda job: (job.created_at, job.id), reverse=True)
@@ -244,7 +245,7 @@ class MemoryJobRepository:
         if start + limit < len(jobs):
             last = page[-1]
             next_cursor = make_cursor(last.created_at, last.id)
-        return page, next_cursor
+        return page, next_cursor, len(jobs)
 
     def delete(self, job_id, user_id):
         """在同一锁内移除任务、本人的原书和查重索引。"""

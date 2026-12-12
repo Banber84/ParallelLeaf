@@ -112,7 +112,9 @@ class JobRepository(Protocol):
 
     def list(
         self, user_id: int, cursor: str | None, limit: int
-    ) -> tuple[list[JobRecord], str | None]: ...
+    ) -> tuple[list[JobRecord], str | None, int]:
+        """返回当前页、下一页游标和该账号的全部任务数。"""
+        ...
 
     def delete(self, job_id: str, user_id: int) -> DeletedFiles:
         """删除本人的任务及其上传，返回已解除引用的文件。"""

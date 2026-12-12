@@ -42,9 +42,9 @@ export async function createJob(uploadId: string, signal: AbortSignal) {
 export async function history(cursor: string | null, signal: AbortSignal) {
   const params = new URLSearchParams({ limit: '20' })
   if (cursor) params.set('cursor', cursor)
-  const row: { items: SummaryDto[]; next_cursor: string | null } =
+  const row: { items: SummaryDto[]; next_cursor: string | null; total?: number } =
     await (await request('/jobs?' + params, { signal })).json()
-  return { items: row.items.map(summary), nextCursor: row.next_cursor }
+  return { items: row.items.map(summary), nextCursor: row.next_cursor, total: row.total }
 }
 
 export async function detail(id: string, signal: AbortSignal) {

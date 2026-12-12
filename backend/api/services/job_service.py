@@ -99,8 +99,8 @@ def list_jobs(
     user: UserRecord,
     repos: Repositories,
 ) -> JobListResponse:
-    """按创建时间倒序返回当前账号的任务列表。"""
-    records, next_cursor = repos.jobs.list(user.id, cursor, limit)
+    """按创建时间倒序返回当前账号的任务列表和分页前的总数。"""
+    records, next_cursor, total = repos.jobs.list(user.id, cursor, limit)
     items = [
         JobSummary(
             job_id=job.id,
@@ -112,7 +112,7 @@ def list_jobs(
         )
         for job in records
     ]
-    return JobListResponse(items=items, next_cursor=next_cursor)
+    return JobListResponse(items=items, next_cursor=next_cursor, total=total)
 
 
 def _to_detail(job: JobRecord) -> JobDetail:
