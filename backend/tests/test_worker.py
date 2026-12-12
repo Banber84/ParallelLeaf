@@ -249,7 +249,7 @@ class WorkerTests(unittest.TestCase):
             self.check("离线或缺少密钥时不创建客户端", client.call_count, 0)
             profile, _ = create_translator(online)
             self.check("保留已有 DeepL 检查点标识", profile, "deepl:EN:ZH-HANS:v1")
-            client.assert_called_once_with("mock", max_retries=2, timeout_s=20)
+            client.assert_called_once_with("mock", max_retries=0, timeout_s=20)
 
     def test_translation_errors(self):
         """服务错误与离线词典缺词分别映射，检查点不保存原始异常"""
@@ -276,6 +276,45 @@ class WorkerTests(unittest.TestCase):
         job = json.loads((self.output / "job.json").read_text(encoding="utf-8"))
         self.check("离线词典缺词", job["failure_code"], "FIXTURE_TRANSLATION_MISSING")
         self.assertNotIn(next(iter(self.mapping)), job["failure_message"])
+
+    def test_translation_retries(self):
+        """只重试失败的送译批次，限制请求次数并保留原文顺序"""
+        with (
+            patch("worker.translation.deepl.DeepLClient") as client,
+            patch("worker.translation.sleep") as wait,
+            patch("worker.translation.MAX_BATCH_ITEMS", 1),
+        ):
+            translate = deepl_translator("mock")
+            send = client.return_value.translate_text
+            send.side_effect = [
+                [Mock(text="甲")],
+                deepl.TooManyRequestsException("rate"),
+                deepl.DeepLException("server", http_status_code=503),
+                [Mock(text="乙")],
+            ]
+            result = translate_filtered(["First中Second"], translate)
+            self.check("重试后按顺序回填译文", result, ["甲中乙"])
+            self.check(
+                "仅重试第二批",
+                [item.args[0][0] for item in send.call_args_list],
+                ["First", "Second", "Second", "Second"],
+            )
+            self.check("等待秒数", [item.args[0] for item in wait.call_args_list], [1, 2])
+            for exc, code, attempts in [
+                (ReadTimeout("timeout"), "TRANSLATION_TIMEOUT", 3),
+                (deepl.AuthorizationException("auth"), "TRANSLATION_AUTH_FAILED", 1),
+                (deepl.QuotaExceededException("quota"), "TRANSLATION_QUOTA_EXCEEDED", 1),
+                (deepl.DeepLException("bad request"), "TRANSLATION_UNAVAILABLE", 1),
+            ]:
+                with self.subTest(code=code):
+                    send.reset_mock()
+                    wait.reset_mock()
+                    send.side_effect = exc
+                    with self.assertRaises(TranslationError) as error:
+                        translate_filtered(["First"], translate)
+                    self.assertEqual(error.exception.code, code)
+                    self.check(f"{code} 请求次数", send.call_count, attempts)
+                    self.assertEqual(wait.call_count, attempts - 1)
 
     def test_long_paragraph_and_deepl(self):
         """超长原段拆分、字节预算和 DeepL 语言映射"""

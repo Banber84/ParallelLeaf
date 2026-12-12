@@ -630,6 +630,47 @@ class DatabaseTests(unittest.TestCase):
             run_claim(claim, Mock(side_effect=AssertionError("不应重新翻译")))
         self.assertEqual(self.client.get("jobs/" + keep).status_code, 404)
 
+    def test_delete_between_translation_batches(self):
+        """同一段过滤出 51 个片段，第一批送译时删除任务，阻止第二批。"""
+        parts = [f"English{i}" for i in range(51)]
+        upload = self.upload("mixed.txt", "中".join(parts).encode())
+        job_id = self.create(upload).json()["job_id"]
+        path = f"jobs/{job_id}"
+        requests = []
+        deleted = []
+
+        def translate(batch):
+            requests.append(batch)
+            if len(requests) == 1:
+                deleted.append(self.client.delete(path).status_code)
+            return ["译文"] * len(batch)
+
+        with self.assertLogs("worker.database_worker", "INFO"):
+            run_claim(queue.claim_next(), translate)
+        self.assertEqual(deleted, [204])
+        self.assertEqual([len(batch) for batch in requests], [50])
+        self.assertEqual(requests[0], parts[:50])
+        self.assertEqual(self.client.get(path).status_code, 404)
+        self.assertFalse((self.root / "artifacts" / job_id).exists())
+
+    def test_delete_during_translation_backoff(self):
+        """限流等待期间删除任务，重试前校验租约并停止请求。"""
+        job_id = self.create(self.upload("harbor.txt", self.txt)).json()["job_id"]
+        path = f"jobs/{job_id}"
+        with (
+            patch("worker.translation.deepl.DeepLClient") as client,
+            patch("worker.translation.sleep") as wait,
+            self.assertLogs("worker.database_worker", "INFO"),
+        ):
+            send = client.return_value.translate_text
+            send.side_effect = deepl.TooManyRequestsException("模拟限流")
+            wait.side_effect = lambda _: self.client.delete(path).raise_for_status()
+            run_claim(queue.claim_next(), deepl_translator("mock"))
+        wait.assert_called_once()
+        send.assert_called_once()
+        self.assertEqual(self.client.get(path).status_code, 404)
+        self.assertIsNone(queue.claim_next())
+
     def test_legacy_digest(self):
         """补录升级前原书，改名重传后复用已有任务。"""
         upload = self.upload("original.txt", self.txt)

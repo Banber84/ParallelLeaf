@@ -11,6 +11,7 @@ import unicodedata
 from collections.abc import Callable, Iterable, Iterator
 from itertools import groupby
 from pathlib import Path
+from time import sleep
 
 import deepl
 from requests.exceptions import Timeout as RequestTimeout
@@ -21,15 +22,17 @@ from api.config import Settings
 MAX_BATCH_BYTES = 100 * 1024
 MAX_BATCH_ITEMS = 50
 MAX_PIECE_CHARS = 6000
+MAX_TRANSLATION_RETRIES = 2
 SAMPLE_TRANSLATIONS = Path(__file__).resolve().parents[1] / "tests/fixtures/harbor-zh.json"
 
 
 class TranslationError(ValueError):
     """携带项目错误码与可展示原因的翻译异常。"""
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, *, auto_retry: bool = False):
         super().__init__(message)
         self.code = code
+        self.auto_retry = auto_retry
 
 
 def pieces(paragraph: str) -> Iterator[str]:
@@ -75,6 +78,17 @@ def _english_char(char: str) -> bool:
     )
 
 
+def _translate_batch(batch, translate):
+    """只重试当前请求，每次回到调用方以便数据库 Worker 校验租约。"""
+    for attempt in range(MAX_TRANSLATION_RETRIES + 1):
+        try:
+            return translate(batch)
+        except TranslationError as exc:
+            if not exc.auto_retry or attempt == MAX_TRANSLATION_RETRIES:
+                raise
+            sleep(2**attempt)
+
+
 def translate_filtered(texts, translate):
     """仅提交含拉丁字母的片段，按原位置拼回跳过的字符。"""
     layouts = []
@@ -92,7 +106,7 @@ def translate_filtered(texts, translate):
                 layout.append(span)
         layouts.append(layout)
     for batch in batches(translations):
-        values = translate(batch)
+        values = _translate_batch(batch, translate)
         if (
             not isinstance(values, list)
             or len(values) != len(batch)
@@ -104,13 +118,13 @@ def translate_filtered(texts, translate):
 
 
 def deepl_translator(key: str):
-    """创建服务端 DeepL 调用，网络重试和超时由 SDK 统一控制。"""
+    """创建单次 DeepL 调用，交给 Worker 控制重试前的租约检查。"""
     key = key.strip()
     if not key:
         raise ValueError(
             "DeepL 模式需要 DEEPL_AUTH_KEY，离线验收请设置 TRANSLATION_MODE=fixture。"
         )
-    client = deepl.DeepLClient(key, max_retries=2, timeout_s=20)
+    client = deepl.DeepLClient(key, max_retries=0, timeout_s=20)
 
     def translate(texts):
         try:
@@ -127,21 +141,26 @@ def deepl_translator(key: str):
             ) from exc
         except deepl.TooManyRequestsException as exc:
             raise TranslationError(
-                "TRANSLATION_RATE_LIMITED", "DeepL 请求限流，稍后可续跑。"
+                "TRANSLATION_RATE_LIMITED",
+                "DeepL 请求限流，稍后可续跑。",
+                auto_retry=True,
             ) from exc
         except (TimeoutError, RequestTimeout) as exc:
-            raise TranslationError("TRANSLATION_TIMEOUT", "DeepL 翻译超时。") from exc
+            raise TranslationError(
+                "TRANSLATION_TIMEOUT", "DeepL 翻译超时。", auto_retry=True
+            ) from exc
         except deepl.DeepLException as exc:
             # SDK 将连接和读取超时包装为 ConnectionException。
             if exc.http_status_code in (408, 504) or isinstance(
                 exc.__cause__, (TimeoutError, RequestTimeout)
             ):
                 raise TranslationError(
-                    "TRANSLATION_TIMEOUT", "DeepL 翻译超时。"
+                    "TRANSLATION_TIMEOUT", "DeepL 翻译超时。", auto_retry=True
                 ) from exc
             raise TranslationError(
                 "TRANSLATION_UNAVAILABLE",
                 f"DeepL 翻译失败（{type(exc).__name__}），已完成批次可复用。",
+                auto_retry=exc.should_retry or (exc.http_status_code or 0) >= 500,
             ) from exc
         return [item.text for item in results]
 

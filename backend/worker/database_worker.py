@@ -36,6 +36,12 @@ logger = logging.getLogger(__name__)
 
 def translate_pending(claim, rows, translate):
     """按章分批提交，长段全部片段齐全后写回一个段落。"""
+
+    def submit(batch):
+        # 过滤混排段落后可能产生多个请求，重试也要重新校验本次认领。
+        queue.renew(claim)
+        return translate(batch)
+
     cache = {
         row["source_text"]: row["target_text"]
         for row in rows
@@ -65,8 +71,7 @@ def translate_pending(claim, rows, translate):
         if ready:
             queue.save_translations(claim, ready)
         for batch in batches(waiting):
-            queue.renew(claim)
-            values = translate_filtered(batch, translate)
+            values = translate_filtered(batch, submit)
             cache.update(zip(batch, values, strict=True))
             ready = []
             for part in batch:
