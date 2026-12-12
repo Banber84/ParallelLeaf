@@ -248,6 +248,7 @@ h2 { font-size: 1.5rem; } h3 { font-size: 1.45rem; }
 }
 select { min-width: 0; max-width: 100%; padding: 7px; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 4px; }
 .reader-body { overflow-wrap: anywhere; }
+.reader-sync { margin: 12px 0 0; color: var(--muted); font-size: .9rem; }
 .reader-body h3 { margin: 25px 0 8px; }
 .pair { padding: 17px 0; border-bottom: 1px solid var(--line); }
 .pair p[lang="en"] { font: 1.27rem/1.55 Georgia,serif; }

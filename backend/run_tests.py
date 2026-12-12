@@ -24,7 +24,7 @@ from api.config import Settings
 
 BACKEND_DIR = Path(__file__).resolve().parent
 REPORT_PATH = BACKEND_DIR.parent / "_extra" / "test-reports" / "api-contract.md"
-SECRET_FIELDS = ("MYSQL_PASSWORD", "MYSQL_ROOT_PASSWORD", "DEEPL_AUTH_KEY")
+SECRET_FIELDS = ("MYSQL_PASSWORD", "MYSQL_ROOT_PASSWORD", "DEEPL_AUTH_KEY", "MONITOR_TOKEN")
 SENSITIVE_LINE = re.compile(
     rf"""(\b(?:{'|'.join(SECRET_FIELDS)}|input_value)\b['"]?[ \t]*[:=][ \t]*).+""",
     re.IGNORECASE,
@@ -70,6 +70,7 @@ def _redact_report(report: str) -> str:
     else:
         secrets.add(settings.mysql_password.get_secret_value())
         secrets.add(settings.deepl_auth_key.get_secret_value())
+        secrets.add(settings.monitor_token.get_secret_value())
     for secret in sorted(filter(None, secrets), key=len, reverse=True):
         for value in (secret, _cell(secret), repr(secret)[1:-1]):
             report = report.replace(value, "[已隐藏]")

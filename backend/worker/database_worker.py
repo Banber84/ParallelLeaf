@@ -21,6 +21,7 @@ from api.config import get_settings
 from api.database import CommitUncertain
 from worker import queue
 from worker.exporters import export_epub, export_pdf, validate_artifact
+from worker.heartbeat import WorkerHeartbeat
 from worker.maintenance import expire_uploads
 from worker.parsers import parse_book
 from worker.translation import (
@@ -219,22 +220,26 @@ def main():
         parser.error(str(exc))
     mode = "fixture" if args.translations else settings.translation_mode
     print(f"Worker 翻译模式为 {mode}。", flush=True)
-    while True:
-        try:
-            queue.recover_expired()
-            expire_uploads()
-            claim = queue.claim_next()
-            if claim:
-                run_claim(claim, translate)
-        except Exception:
+    with WorkerHeartbeat(mode) as heartbeat:
+        while True:
+            try:
+                queue.recover_expired()
+                expire_uploads()
+                claim = queue.claim_next()
+                if claim:
+                    heartbeat.update("busy")
+                    run_claim(claim, translate)
+                heartbeat.update("idle")
+            except Exception:
+                heartbeat.update("error")
+                if args.once:
+                    raise
+                logger.exception("数据库任务轮询失败")
+                claim = None
             if args.once:
-                raise
-            logger.exception("数据库任务轮询失败")
-            claim = None
-        if args.once:
-            return
-        if not claim:
-            time.sleep(settings.worker_poll_seconds)
+                return
+            if not claim:
+                time.sleep(settings.worker_poll_seconds)
 
 
 if __name__ == "__main__":

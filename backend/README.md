@@ -38,7 +38,17 @@ FastAPI 将账号、会话、预检记录和个人任务保存在 MySQL 8.4。�
 
 5. 打开 [API 调试页面](http://127.0.0.1:8000/docs)，注册并登录，上传[英文 TXT 样书](tests/fixtures/harbor.txt)。将返回的 `upload_id` 提交到 `POST /api/v1/jobs`。首次受理返回 `202`，重复提交返回 `200` 和原任务 ID。任务成功后，用同一会话访问预览和两个下载接口。
 
-升级时先执行 `uv run --locked python -m migrate` 依次应用 `002_account_recovery.sql` 和 `003_account_profiles.sql`，再启动新版 API 和前端。旧账号保留原密码及任务，首次编辑前昵称和个人简介均为空。新版注册请求需要额外传入三个答案，登录请求仍使用用户名和密码。
+升级时先执行 `uv run --locked python -m migrate` 应用尚未执行的编号 SQL，再启动新版 API、Worker 和前端。`005_reading_progress.sql` 和 `006_worker_heartbeats.sql` 分别新增阅读进度表和进程心跳表。已有任务、译文和成品继续可用，旧浏览器的阅读位置在首次打开对应任务时同步。
+
+## 管理员监控
+
+在 `backend/.env` 设置 `MONITOR_TOKEN` 并重启 API。建议使用 `openssl rand -hex 32` 生成随机值，留空时默认关闭监控接口。使用以下命令从本机查询，只读取一次时省略 `--watch 5`。
+
+```bash
+uv run --locked python -m api.monitor --port 8000 --watch 5
+```
+
+命令行使用环境配置的令牌请求 `GET /api/v1/admin/monitor`。表格列出排队与运行数量、最长等待时间、失败原因、Worker 心跳及文件登记量。上次处理耗时包含解析、翻译和导出阶段。心跳超时与任务租约分别判断。使用 Ctrl+C 结束持续刷新。容器中的用法见[部署说明](../docs/DEPLOYMENT.md)。
 
 ## 文件查重与翻译输入
 

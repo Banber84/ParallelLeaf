@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
-from api.schemas.jobs import PreviewResponse
+from api.schemas.jobs import PreviewResponse, ReadingPosition, ReadingProgress
 
 
 @dataclass
@@ -125,6 +125,12 @@ class JobRepository(Protocol):
     def preview(
         self, job_id: str, user_id: int, chapter_order: int, page: int, page_size: int
     ) -> PreviewResponse: ...
+
+    def reading_progress(self, job_id: str, user_id: int) -> ReadingProgress | None: ...
+
+    def save_progress(
+        self, job_id: str, user_id: int, position: ReadingPosition
+    ) -> ReadingProgress: ...
 
     def artifact(
         self, job_id: str, user_id: int, fmt: str

@@ -24,6 +24,36 @@ function summary(row: SummaryDto) {
     sourceLang: row.source_lang, targetLang: row.target_lang, createdAt: row.created_at }
 }
 const jobPath = (id: string) => '/jobs/' + encodeURIComponent(id)
+export const readerPageSize = 50
+export interface ReaderPosition {
+  chapter: number
+  paragraph: number
+  language: 'both' | 'en' | 'zh'
+}
+interface ProgressDto {
+  chapter_order: number
+  paragraph_order: number
+  language: ReaderPosition['language']
+  version: number
+}
+
+export async function readingProgress(id: string, signal: AbortSignal) {
+  const result = await request(jobPath(id) + '/reading-progress', {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+  })
+  const row: ProgressDto | null = await result.json()
+  return row && { chapter: row.chapter_order, paragraph: row.paragraph_order,
+    language: row.language, version: row.version }
+}
+
+export async function saveReadingProgress(id: string, position: ReaderPosition, version: number) {
+  const result = await request(jobPath(id) + '/reading-progress', {
+    ...jsonPost({ chapter_order: position.chapter, paragraph_order: position.paragraph,
+      language: position.language, version }),
+    method: 'PUT', keepalive: true, signal: AbortSignal.timeout(5000),
+  })
+  return ((await result.json()) as ProgressDto).version
+}
 
 export async function checkFile(file: File, signal: AbortSignal) {
   const form = new FormData()
@@ -62,7 +92,7 @@ export async function retryJob(id: string, signal: AbortSignal) {
 }
 
 export async function preview(id: string, chapter: number, page: number, signal: AbortSignal) {
-  const params = new URLSearchParams({ chapter_order: String(chapter), page: String(page), page_size: '50' })
+  const params = new URLSearchParams({ chapter_order: String(chapter), page: String(page), page_size: String(readerPageSize) })
   const row: PreviewDto = await (await request(jobPath(id) + '/preview?' + params, { signal })).json()
   return {
     chapters: row.chapters.map(c => ({ order: c.chapter_order, title: c.title })),

@@ -148,7 +148,8 @@ it('预览按章分页，原译文按文本显示，翻页后聚焦章节标题'
   const data = { chapters: [{ chapter_order: 1, title: 'First Light' }], chapter_order: 1,
     page: 1, page_size: 50, total_paragraphs: 51,
     paragraphs: [{ paragraph_order: 1, source_text: '<i>Harbor</i>', target_text: '港口' }] }
-  http.mockResolvedValueOnce(response(data)).mockResolvedValueOnce(response({ ...data, page: 2 }))
+  const second = { ...data, page: 2, paragraphs: [{ ...data.paragraphs[0], paragraph_order: 51 }] }
+  http.mockResolvedValueOnce(response(data)).mockResolvedValueOnce(response(second))
   const parent = defineComponent({ components: { BilingualPreview }, template: '<BilingualPreview job-id="job-a" />' })
   const wrapper = mount(parent, { attachTo: document.body })
   wrappers.push(wrapper)
@@ -161,7 +162,7 @@ it('预览按章分页，原译文按文本显示，翻页后聚焦章节标题'
   expect(document.activeElement).toBe(wrapper.get('h3').element)
   await wrapper.findAll('input')[0]!.setValue(false)
   wrappers.pop()?.unmount()
-  http.mockResolvedValueOnce(response({ ...data, page: 2 }))
+  http.mockResolvedValueOnce(response(second))
   const reopened = mount(parent)
   wrappers.push(reopened)
   await flushPromises()
@@ -196,6 +197,99 @@ it('长目录可展开，单语阅读跨章保留，章末与书末操作互斥'
   expect(wrapper.find('p[lang="en"]').exists()).toBe(false)
   expect(wrapper.get('.chapter-ending').text()).toBe('本书完')
   expect(wrapper.find('.chapter-ending button').exists()).toBe(false)
+})
+
+describe('跨设备阅读进度', () => {
+  const { user } = useSession()
+  const progressPath = '/api/v1/jobs/job-a/reading-progress'
+  const key = 'parallelleaf.reader.["reader-a","job-a"]'
+  const page = {
+    chapter_order: 2, page: 2, page_size: 50, total_paragraphs: 52,
+    chapters: [{ chapter_order: 2, title: 'Harbor' }],
+    paragraphs: [51, 52].map(n => ({ paragraph_order: n, source_text: 'Sea', target_text: '海' })),
+  }
+  beforeEach(() => { user.value = { userId: 'reader-a', username: 'Reader', nickname: '', bio: '' } })
+  afterEach(() => { user.value = null })
+
+  async function openReader() {
+    const wrapper = mount(BilingualPreview, { props: { jobId: 'job-a' } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    return wrapper
+  }
+
+  it('使用服务端章段和语言恢复，旧页面写入冲突后不再覆盖', async () => {
+    localStorage.setItem(key, JSON.stringify({ chapter: 1, page: 1, language: 'en' }))
+    http.mockResolvedValueOnce(response({ chapter_order: 2, paragraph_order: 52, language: 'zh', version: 4 }))
+      .mockResolvedValueOnce(response(page))
+      .mockResolvedValueOnce(response({ error: { code: 'READING_PROGRESS_CONFLICT' } }, 409))
+    const wrapper = await openReader()
+    expect(http.mock.calls[0][0]).toBe(progressPath)
+    expect(http.mock.calls[1][0]).toContain('chapter_order=2&page=2')
+    expect(http).toHaveBeenCalledTimes(2)
+    expect(wrapper.find('p[lang="en"]').exists()).toBe(false)
+    await wrapper.findAll('input')[0].setValue(true)
+    await flushPromises()
+    expect(http.mock.calls[2][1]?.method).toBe('PUT')
+    expect(JSON.parse(String(http.mock.calls[2][1]?.body))).toEqual({
+      chapter_order: 2, paragraph_order: 52, language: 'both', version: 4,
+    })
+    expect(wrapper.get('.reader-sync').text()).toContain('其他设备')
+    await wrapper.findAll('input')[0].setValue(false)
+    expect(http).toHaveBeenCalledTimes(3)
+  })
+
+  it('滚动停止后保存页内位置，连续滚动只发出一次保存请求', async () => {
+    vi.useFakeTimers()
+    http.mockResolvedValueOnce(response({ chapter_order: 2, paragraph_order: 51, language: 'both', version: 2 }))
+      .mockResolvedValueOnce(response(page))
+      .mockResolvedValueOnce(response({ version: 3 }))
+    const wrapper = await openReader()
+    const [first, second] = wrapper.findAll('.pair')
+    vi.spyOn(first.element, 'getBoundingClientRect').mockReturnValue({ top: -200, bottom: -20 } as DOMRect)
+    vi.spyOn(second.element, 'getBoundingClientRect').mockReturnValue({ top: -20, bottom: 500 } as DOMRect)
+    window.dispatchEvent(new Event('scroll'))
+    await vi.advanceTimersByTimeAsync(300)
+    window.dispatchEvent(new Event('scroll'))
+    await vi.advanceTimersByTimeAsync(300)
+    expect(http).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(http).toHaveBeenCalledTimes(3)
+    expect(JSON.parse(String(http.mock.calls[2][1]?.body))).toEqual({
+      chapter_order: 2, paragraph_order: 52, language: 'both', version: 2,
+    })
+  })
+
+  it('进度接口暂不可用时回退到本机记录，正文仍可阅读', async () => {
+    localStorage.setItem(key, JSON.stringify({ chapter: 2, paragraph: 52, language: 'en' }))
+    http.mockRejectedValueOnce(new Error('模拟读取失败')).mockResolvedValueOnce(response(page))
+      .mockRejectedValueOnce(new Error('模拟保存失败'))
+    const wrapper = await openReader()
+    expect(http.mock.calls[1][0]).toContain('chapter_order=2&page=2')
+    expect(wrapper.get('.reader-sync').text()).toContain('暂未同步')
+    expect(wrapper.find('p[lang="zh-CN"]').exists()).toBe(false)
+    expect(wrapper.get('p[lang="en"]').text()).toBe('Sea')
+  })
+
+  it('首次同步旧浏览器页码，快速切换语言时按版本串行写入', async () => {
+    localStorage.setItem(key, JSON.stringify({ chapter: 2, page: 2, language: 'en' }))
+    let saved!: (value: Response) => void
+    http.mockResolvedValueOnce(response(null)).mockResolvedValueOnce(response(page))
+      .mockImplementationOnce(() => new Promise(resolve => { saved = resolve }))
+      .mockResolvedValueOnce(response({ version: 2 }))
+    const wrapper = await openReader()
+    expect(JSON.parse(String(http.mock.calls[2][1]?.body))).toEqual({
+      chapter_order: 2, paragraph_order: 51, language: 'en', version: 0,
+    })
+    await wrapper.findAll('input')[1].setValue(true)
+    await wrapper.findAll('input')[0].setValue(false)
+    expect(http).toHaveBeenCalledTimes(3)
+    saved(response({ version: 1 }))
+    await flushPromises()
+    expect(JSON.parse(String(http.mock.calls[3][1]?.body))).toEqual({
+      chapter_order: 2, paragraph_order: 51, language: 'zh', version: 1,
+    })
+  })
 })
 
 describe('翻译历史', () => {

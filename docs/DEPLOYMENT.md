@@ -38,6 +38,20 @@ docker compose config --quiet
 docker compose up -d --no-deps worker
 ```
 
+## 阅读进度与管理员监控
+
+启动新版服务前确认 `migrate` 已应用或核对 `005_reading_progress.sql` 与 `006_worker_heartbeats.sql`。在旧设备上打开已有任务后，再用相同账号在第二台设备检查阅读位置和语言模式。历史任务无需重新翻译。
+
+监控默认关闭。需要启用时，使用 `openssl rand -hex 32` 生成独立令牌，写入根目录 `.env` 的 `MONITOR_TOKEN`，重新创建 API 容器。Compose 只将令牌注入 API。请勿将令牌写入浏览器、网址或共享报告。
+
+```bash
+docker compose up -d --no-deps api
+docker compose exec api python -m api.monitor
+docker compose exec api python -m api.monitor --watch 5
+```
+
+第一条监控命令输出一次表格，第二条每 5 秒刷新。也可以通过 HTTPS 调用 `GET /api/v1/admin/monitor` 并在请求头传入 `Authorization: Bearer <MONITOR_TOKEN>`。将令牌清空后重新创建 API 容器即可关闭入口。监控故障不会停止翻译。
+
 ## 访问地址与升级
 
 - **本机联调。** 默认仅在 `127.0.0.1:8080` 提供 HTTP。局域网演示时，将 `WEB_BIND` 改为服务器的局域网地址，`ALLOWED_ORIGIN` 填写浏览器实际访问的完整来源，例如 `http://192.168.1.20:8080`。修改端口时同步更新来源，不加末尾斜杠。

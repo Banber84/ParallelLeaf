@@ -33,6 +33,7 @@ from migrate import migrate
 from tests.test_worker import FIXTURES, make_book_samples
 from worker import queue
 from worker.database_worker import run_claim
+from worker.heartbeat import WorkerHeartbeat
 from worker.maintenance import expire_uploads, orphans
 from worker.parsers import Chapter, parse_book
 from worker.translation import (
@@ -66,6 +67,7 @@ class DatabaseTests(unittest.TestCase):
                     "STORAGE_ROOT": str(self.root),
                     "COOKIE_SECURE": "false",
                     "ALLOWED_ORIGIN": "",
+                    "MONITOR_TOKEN": "",
                 },
             )
         )
@@ -543,6 +545,139 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(self.client.get("auth/me").json()["nickname"], "")
         self.assertEqual(self.client.get("jobs").json()["items"], [])
 
+    def test_reading_progress(self):
+        """两台设备续读同一本书，拒绝跨账号、越界与过期写入。"""
+        job_id = self.create(self.upload("book.txt", self.txt)).json()["job_id"]
+        path = f"jobs/{job_id}/reading-progress"
+        position = dict(chapter_order=2, paragraph_order=3, language="zh", version=0)
+        device = self.client_device()
+        self.assertEqual(device.get(path).status_code, 401)
+        self.assertEqual(device.put(path, json=position).status_code, 401)
+        device.post("auth/login", json=self.credentials).raise_for_status()
+        self.assertEqual(device.get(path).status_code, 409)
+        self.assertEqual(device.put(path, json=position).status_code, 409)
+        self.process_once()
+        migrate()
+        self.assertIsNone(device.get(path).json())
+        for invalid in [
+            {"chapter_order": 4}, {"paragraph_order": 4}, {"language": "fr"},
+            {"version": -1}, {"paragraph_order": True}, {"user_id": 2},
+        ]:
+            self.assertEqual(device.put(path, json=position | invalid).status_code, 422)
+        saved = self.client.put(path, json=position).raise_for_status().json()
+        self.assertEqual(saved["version"], 1)
+        self.assertTrue(saved["updated_at"].endswith("Z"))
+        self.assertEqual(device.get(path).json(), saved)
+        other = self.client_device()
+        self.auth(other, {**self.credentials, "username": "OtherReader"})
+        self.assertEqual(other.get(path).status_code, 404)
+        self.assertEqual(other.put(path, json=position).status_code, 404)
+        stale = device.put(path, json=position)
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(stale.json()["error"]["code"], "READING_PROGRESS_CONFLICT")
+
+        def update(client, chapter):
+            return client.put(path, json=position | {"chapter_order": chapter, "version": 1})
+
+        with ThreadPoolExecutor(2) as pool:
+            replies = list(pool.map(update, [self.client, device], [1, 3]))
+        self.assertCountEqual([r.status_code for r in replies], [200, 409])
+        latest = next(r.json() for r in replies if r.status_code == 200)
+        self.assertEqual(latest["version"], 2)
+        self.stop_process(self.api)
+        self.start_api()
+        self.assertEqual(self.client.get(path).json(), latest)
+        self.assertEqual(self.client.delete(f"jobs/{job_id}").status_code, 204)
+        self.assertEqual(device.get(path).status_code, 404)
+        with transaction() as cur:
+            cur.execute("SELECT job_id FROM reading_progress")
+            self.assertFalse(cur.fetchall())
+
+    def test_admin_monitor(self):
+        """验证关闭监控、独立鉴权、队列统计、过期租约与本机命令行。"""
+        path = "admin/monitor"
+        self.assertEqual(self.client.get(path).status_code, 404)
+        self.stop_process(self.api)
+        token = uuid.uuid4().hex
+        self.enterContext(patch.dict(os.environ, {"MONITOR_TOKEN": token}))
+        self.start_api()
+        headers = {"Authorization": f"Bearer {token}"}
+        for options in [{}, {"headers": {"Authorization": "Bearer wrong"}}, {"params": {"token": token}}]:
+            self.assertEqual(self.client.get(path, **options).status_code, 401)
+        admin = self.client_device()
+        empty = admin.get(path, headers=headers).raise_for_status()
+        self.assertEqual(empty.headers["cache-control"], "no-store")
+        self.assertEqual(empty.json()["workers"], [])
+        self.assertIsNone(empty.json()["queue"]["oldest_pending_seconds"])
+
+        completed = self.create(self.upload("private-title.txt", self.txt)).json()["job_id"]
+        self.process_once()
+        self.create(self.upload("failed.txt", b"Failure.")).raise_for_status()
+        queue.fail(queue.claim_next(), "TRANSLATION_AUTH_FAILED", True)
+        self.create(self.upload("running.txt", b"Running.")).raise_for_status()
+        claim = queue.claim_next()
+        self.create(self.upload("pending.txt", b"Pending.")).raise_for_status()
+        with transaction() as cur:
+            cur.execute(
+                "UPDATE translation_jobs SET lease_expires_at=UTC_TIMESTAMP(6) WHERE id=%s",
+                (claim.id,),
+            )
+            cur.execute(
+                """INSERT INTO worker_heartbeats
+                   (worker_id,translation_mode,state,last_seen_at) VALUES
+                   (UUID(),'deepl','busy',UTC_TIMESTAMP(6)-INTERVAL 31 SECOND),
+                   (UUID(),'deepl','idle',UTC_TIMESTAMP(6)-INTERVAL 2 DAY)"""
+            )
+        result = admin.get(path, headers=headers).raise_for_status()
+        for private in (token, self.credentials["username"], completed, claim.id, "private-title", "Running."):
+            self.assertNotIn(private, result.text)
+        data = result.json()
+        self.assertCountEqual([r["state"] for r in data["workers"]], ["stopped", "offline"])
+        self.assertGreater(data["artifact_bytes"], 0)
+        self.assertGreater(data["upload_bytes"], len(self.txt))
+        self.assertEqual(data["failures"], {"TRANSLATION_AUTH_FAILED": 1})
+        for field in ("pending", "running", "succeeded", "failed", "parsing", "expired_leases", "retryable"):
+            self.assertEqual(data["queue"][field], 1, field)
+        self.assertGreaterEqual(data["queue"]["oldest_pending_seconds"], 0)
+        command = [sys.executable, "-m", "api.monitor", "--port", str(self.socket.getsockname()[1])]
+        for value, code in [(token, 0), ("wrong", 1)]:
+            cli = subprocess.run(
+                command, cwd=BACKEND, env={**os.environ, "MONITOR_TOKEN": value},
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(cli.returncode, code, cli.stderr)
+            self.assertNotIn(token, cli.stdout + cli.stderr)
+            if code == 0:
+                for label in ("心跳超时", "TRANSLATION_AUTH_FAILED", "租约过期", "已停止"):
+                    self.assertIn(label, cli.stdout)
+
+    def test_worker_heartbeat(self):
+        """空闲、处理、恢复空闲与正常停止时上报状态，清理旧进程心跳。"""
+        with transaction() as cur:
+            cur.execute(
+                """INSERT INTO worker_heartbeats
+                   (worker_id,translation_mode,state,last_seen_at)
+                   VALUES (UUID(),'fixture','busy',UTC_TIMESTAMP(6)-INTERVAL 2 DAY)"""
+            )
+
+        def wait_for(state):
+            for _ in range(100):
+                with transaction() as cur:
+                    cur.execute("SELECT state,last_run_ms FROM worker_heartbeats")
+                    rows = cur.fetchall()
+                if len(rows) == 1 and rows[0]["state"] == state:
+                    return rows[0]
+                time.sleep(0.02)
+            self.fail(f"未等到状态 {state}")
+
+        with WorkerHeartbeat("fixture") as worker:
+            self.assertIsNone(wait_for("idle")["last_run_ms"])
+            worker.update("busy")
+            wait_for("busy")
+            worker.update("idle")
+            self.assertIsNotNone(wait_for("idle")["last_run_ms"])
+        wait_for("stopped")
+
     def test_schema(self):
         """核对业务表、注释、章段唯一键和任务扫描所需的复合索引。"""
         with transaction() as cur:
@@ -562,6 +697,8 @@ class DatabaseTests(unittest.TestCase):
                     "job_chapters",
                     "job_paragraphs",
                     "job_artifacts",
+                    "reading_progress",
+                    "worker_heartbeats",
                     "schema_migrations",
                 },
             )

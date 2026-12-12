@@ -48,6 +48,7 @@ class Settings(BaseSettings):
     worker_poll_seconds: float = Field(default=2, gt=0)
     translation_mode: Literal["deepl", "fixture"] = "deepl"
     deepl_auth_key: SecretStr = SecretStr("")
+    monitor_token: SecretStr = SecretStr("")
     upload_ttl_seconds: int = Field(default=86400, gt=0)
     check_timeout_seconds: int = Field(default=15, gt=0)
     max_epub_expanded_bytes: int = Field(default=64 * 1024 * 1024, gt=0)

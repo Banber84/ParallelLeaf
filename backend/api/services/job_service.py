@@ -25,6 +25,8 @@ from api.schemas.jobs import (
     JobListResponse,
     JobSummary,
     PreviewResponse,
+    ReadingPosition,
+    ReadingProgress,
     RetryResponse,
 )
 
@@ -174,6 +176,20 @@ def get_preview(
         raise ApiError(409, ErrorCode.JOB_NOT_READY, "任务尚未完成，暂无法预览。")
 
     return repos.jobs.preview(job_id, user.id, chapter_order, page, page_size)
+
+
+def reading_progress(
+    job_id: str, user: UserRecord, repos: Repositories
+) -> ReadingProgress | None:
+    """仅返回当前账号已完成任务的阅读位置。"""
+    return repos.jobs.reading_progress(job_id, user.id)
+
+
+def save_progress(
+    job_id: str, position: ReadingPosition, user: UserRecord, repos: Repositories
+) -> ReadingProgress:
+    """在同一事务中检查任务、段落和版本，避免设备间相互覆盖。"""
+    return repos.jobs.save_progress(job_id, user.id, position)
 
 
 def delete_job(job_id: str, user: UserRecord, repos: Repositories) -> None:

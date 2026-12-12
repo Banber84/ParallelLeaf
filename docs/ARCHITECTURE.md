@@ -149,6 +149,7 @@ erDiagram
     TRANSLATION_JOBS ||--o{ JOB_CHAPTERS : 包含
     JOB_CHAPTERS ||--o{ JOB_PARAGRAPHS : 包含
     TRANSLATION_JOBS ||--o{ JOB_ARTIFACTS : 生成
+    TRANSLATION_JOBS ||--o| READING_PROGRESS : 续读
 
     SCHEMA_MIGRATIONS {
         varchar name PK
@@ -216,6 +217,22 @@ erDiagram
         varchar storage_key UK
         bigint size_bytes
     }
+    READING_PROGRESS {
+        char job_id PK, FK
+        int chapter_order
+        int paragraph_order
+        varchar language
+        int version
+        datetime updated_at
+    }
+    WORKER_HEARTBEATS {
+        char worker_id PK
+        varchar translation_mode
+        varchar state
+        datetime started_at
+        datetime last_seen_at
+        bigint last_run_ms
+    }
 ```
 
 ### 数据字典
@@ -235,6 +252,8 @@ erDiagram
 | `job_chapters` 章节 | `id BIGINT UNSIGNED`，`job_id CHAR(36)`，`chapter_order INT UNSIGNED`，`title VARCHAR(255)`。缺少章名时生成“第 N 章”。 | Worker 解析后写入。 |
 | `job_paragraphs` 双语段落 | `id BIGINT UNSIGNED`，`chapter_id BIGINT UNSIGNED`，`paragraph_order INT UNSIGNED`，`source_text LONGTEXT`，`target_text LONGTEXT` 可空。 | Worker 解析时写原文，翻译批次完成后写译文。 |
 | `job_artifacts` 导出成品 | `job_id CHAR(36)`，`format VARCHAR(4)`，`storage_key VARCHAR(255)`，`size_bytes BIGINT UNSIGNED`，`created_at DATETIME(6)`。 | Worker 完成文件校验后登记，重建同一格式时更新该记录。 |
+| [`reading_progress`](../backend/migrations/005_reading_progress.sql) 阅读进度 | `job_id CHAR(36)` 主外键，`chapter_order`、`paragraph_order` 为 `INT UNSIGNED`，`language VARCHAR(4)`，前四列无默认值。`version INT UNSIGNED` 默认 1，`updated_at DATETIME(6)` 默认当前时间，更新时自动刷新。 | API 首次保存时创建，按任务归属隔离，每次保存版本加 1。永久删除任务或注销账号时随任务级联删除。 |
+| [`worker_heartbeats`](../backend/migrations/006_worker_heartbeats.sql) 进程心跳 | `worker_id CHAR(36)` 主键，`translation_mode VARCHAR(16)`、`state VARCHAR(12)`，前三列无默认值。`started_at`、`last_seen_at` 为 `DATETIME(6)`，默认当前时间。`last_run_ms BIGINT UNSIGNED` 可空，默认 `NULL`。 | 数据库 Worker 启动时生成进程 UUID，定时及状态变化时更新。本轮进程首次处理完任务前没有上次耗时。不关联读者或任务。 |
 | `schema_migrations` 迁移记录 | `name VARCHAR(128)` 主键，`checksum CHAR(64)`，`applied_at DATETIME(6)` 默认当前时间。三列均不可空。 | 迁移入口在每个编号 SQL 全部执行后登记文件名及 SHA-256，再次执行时核对摘要。 |
 
 原书允许上传 20 MiB 的 TXT。为支持超过 16 MiB 的单段，原译文字段使用 `LONGTEXT`。业务表与列的默认值和注释见[首版迁移](../backend/migrations/001_initial.sql)、[账号找回迁移](../backend/migrations/002_account_recovery.sql)和[个人资料迁移](../backend/migrations/003_account_profiles.sql)。数据库连接按 UTC 写入，创建时间默认当前时间，任务更新时间随更新自动写入。
@@ -244,6 +263,7 @@ erDiagram
 | 用途 | 约束或索引 |
 | --- | --- |
 | 账号与文件唯一性 | `users(username)`、`job_uploads(source_storage_key)`、`job_artifacts(storage_key)` 均唯一。 |
+| 进度与进程心跳 | `reading_progress(job_id)` 唯一，保存时通过章段唯一索引校验位置。`worker_heartbeats(last_seen_at)` 用于筛选和清理过期心跳。 |
 | 上传只能创建一次任务 | `translation_jobs(upload_id)` 唯一。任务以 `(upload_id, user_id)` 引用 `job_uploads(id, user_id)` 的唯一索引，确保上传和任务归同一账号。 |
 | 上传清理 | 按 `job_uploads(expires_at)` 查找到期记录，检查是否有关联任务。 |
 | 章段顺序与重复写入 | `UNIQUE(job_id, chapter_order)` 和 `UNIQUE(chapter_id, paragraph_order)`。读取时按两级序号排序。 |
@@ -297,6 +317,9 @@ erDiagram
 | `GET /jobs/{job_id}` | 路径中的任务 ID。 | `200`，任务详情、阶段、段落进度、失败信息和可下载格式。 |
 | `DELETE /jobs/{job_id}` | 当前会话，无请求体。 | 任一状态均可删除。成功返回 `204` 空响应。未登录返回 `401`，不存在、已删除或属于其他账号均返回 `404 JOB_NOT_FOUND`。事务内移除该任务、章段、成品登记和关联上传，提交后清理文件。运行中的 Worker 后续写入失去租约，已发出的翻译请求可能仍消耗额度。 |
 | `GET /jobs/{job_id}/preview` | 可选 `chapter_order`、`page`、`page_size`。 | `200`，`{chapters, chapter_order, page, page_size, total_paragraphs, paragraphs}`。 |
+| `GET /jobs/{job_id}/reading-progress` | 当前会话，任务须成功。 | `200`，首次阅读为 `null`，已有记录时返回 `{chapter_order, paragraph_order, language, version, updated_at}`。 |
+| `PUT /jobs/{job_id}/reading-progress` | JSON `chapter_order`、`paragraph_order`、`language`、`version`。 | `200`，返回保存后的位置、新版本和服务器时间。 |
+| `GET /admin/monitor` | 管理员请求头 `Authorization: Bearer <MONITOR_TOKEN>`。 | `200`，返回 `{sampled_at, workers, queue, failures, upload_bytes, artifact_bytes}`，响应禁止缓存。 |
 | `POST /jobs/{job_id}/retry` | 路径中的原任务 ID。 | `202`，`{job_id, status}`，沿用原任务 ID。 |
 | `GET /jobs/{job_id}/download` | 必填查询参数 `format`，取 `epub` 或 `pdf`。 | `200`，文件流，设置对应的 `Content-Type` 和 `Content-Disposition: attachment`。 |
 
@@ -305,6 +328,20 @@ erDiagram
 - `total` 是当前账号的任务总数，包含所有状态，按本次查询时的记录统计，不受 `cursor` 和 `limit` 影响。没有任务时返回整数 `0`。删除任务后，下一次查询的总数不再包含该任务。
 - 预览默认选择第一章，从第 1 页开始。`page_size` 默认 50、最大 100，`total_paragraphs` 为当前章段数。`chapters` 每项含 `chapter_order` 和 `title`，`paragraphs` 每项含 `paragraph_order`、`source_text` 和 `target_text`。
 - 任务成功前，预览和下载返回 `409 JOB_NOT_READY`。下载的媒体类型分别为 `application/epub+zip` 和 `application/pdf`。浏览器只访问受保护的下载接口，接口响应不包含内部存储路径。
+
+### 阅读进度同步
+
+仅本人已完成的任务可读写进度。章序与章内段序从 1 开始，语言模式为 `both`、`en` 或 `zh`。前端按段序定位到对应页，页内按段落锚点恢复。首次打开时优先使用服务端进度，尚无记录时可将旧浏览器页码换算为该页首段。服务暂不可用时使用本地记录，提示同步状态。
+
+首次写入使用 `version=0`。后续提交使用上次返回的版本。API 锁定任务，校验账号、成功状态、版本及段落归属后写入。两台设备基于同一版本提交时只接受一次。版本冲突后旧页面停止上传，重新打开时读取新位置。滚动停止 400 毫秒后记录当前段落，快速操作时串行提交并合并尚未发送的变更。
+
+### 管理员监控
+
+API 仅验证独立的 `MONITOR_TOKEN`，普通会话和查询参数不授予监控权限。管理员命令行通过本机接口访问同一份数据。监控查询使用可重复读事务和 MySQL 的 UTC 时钟。
+
+- `workers` 仅列出最近 24 小时上报的进程。每个数据库 Worker 独立上报实际翻译模式、进程状态和上次处理任务的耗时。正常状态为 `idle` 或 `busy`，轮询异常为 `error`，正常退出为 `stopped`。每 10 秒或状态变化时上报，未正常退出且超过 30 秒没有心跳时显示 `offline`。每个进程启动时和运行期间每小时最多清理 1000 条超过 24 小时的旧记录。
+- `queue` 按当前保留的任务统计排队、运行、成功、失败和可重试数量，另列运行阶段、过期租约数及最久等待秒数。等待从最近一次进入排队状态的时间算起，空队列返回 `null`。监控不会认领或恢复任务。
+- `failures` 按错误码汇总当前失败任务。`upload_bytes` 包含尚未建任务的有效上传和待清理的过期记录，`artifact_bytes` 统计已登记成品。两者均按数据库登记量计算，不含临时文件或未登记文件。
 
 ### 任务详情示例
 
@@ -344,6 +381,9 @@ erDiagram
 | 任务不存在或不归当前账号 | `404` | `JOB_NOT_FOUND`。 |
 | 上传不可用、未使用且已到期，或不归当前账号 | `404` | `UPLOAD_NOT_FOUND`。提示重新选择文件。 |
 | 预览章节不存在 | `404` | `CHAPTER_NOT_FOUND`。 |
+| 阅读位置无对应章段 | `422` | `READING_POSITION_INVALID`。 |
+| 其他设备已保存进度 | `409` | `READING_PROGRESS_CONFLICT`。重新打开并读取最新位置。 |
+| 监控未启用或令牌无效 | `404` 或 `401` | `MONITOR_DISABLED` 或 `MONITOR_UNAUTHORIZED`。 |
 | 用户名已注册 | `409` | `USERNAME_TAKEN`。 |
 | 注册用户名或密码不符合规则 | `422` | `INVALID_USERNAME` 或 `INVALID_PASSWORD`。注册页在对应字段旁显示提示。 |
 | 任务未成功或无法重试 | `409` | `JOB_NOT_READY` 或 `JOB_NOT_RETRYABLE`。前端可刷新详情。 |

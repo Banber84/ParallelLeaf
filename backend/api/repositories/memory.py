@@ -12,6 +12,7 @@ from threading import Lock, RLock
 from api.recovery import RecoveryRecord
 from api.security import hash_password, verify_password
 from api.errors import ApiError, ErrorCode
+from api.schemas.jobs import ReadingProgress
 from api.repositories.cursor import make_cursor, parse_cursor
 from api.repositories.interfaces import (
     DeletedFiles,
@@ -179,6 +180,7 @@ class MemoryJobRepository:
     def __init__(self, uploads, lock) -> None:
         self._uploads = uploads
         self._jobs: dict[str, JobRecord] = {}
+        self._progress: dict[str, ReadingProgress] = {}
         self._by_content: dict[tuple, JobRecord] = {}
         self._by_upload: dict[tuple[int, str], JobRecord] = {}
         self._lock = lock
@@ -188,6 +190,7 @@ class MemoryJobRepository:
         with self._lock:
             jobs = [job for job in self._jobs.values() if job.user_id == user_id]
             for job in jobs:
+                self._progress.pop(job.id, None)
                 del self._jobs[job.id], self._by_upload[(user_id, job.upload_id)]
             self._by_content = {k: j for k, j in self._by_content.items() if j.user_id != user_id}
             return [job.id for job in jobs]
@@ -254,6 +257,7 @@ class MemoryJobRepository:
             if job is None:
                 raise ApiError(404, ErrorCode.JOB_NOT_FOUND, "任务不存在。")
             upload = self._uploads.remove(job.upload_id)
+            self._progress.pop(job_id, None)
             del self._jobs[job_id], self._by_upload[(user_id, job.upload_id)]
             self._by_content = {k: j for k, j in self._by_content.items() if j.id != job_id}
             return DeletedFiles([upload.source_storage_key], [job.id])
@@ -274,6 +278,38 @@ class MemoryJobRepository:
     def preview(self, job_id, user_id, chapter_order, page, page_size):
         """测试仓库没有已导出的章节。"""
         raise ApiError(404, ErrorCode.CHAPTER_NOT_FOUND, "章节不存在。")
+
+    def reading_progress(self, job_id, user_id):
+        """仅允许读取本人已完成任务的阅读位置。"""
+        with self._lock:
+            job = self.get(job_id, user_id)
+            if job is None:
+                raise ApiError(404, ErrorCode.JOB_NOT_FOUND, "任务不存在。")
+            if job.status != "succeeded":
+                raise ApiError(409, ErrorCode.JOB_NOT_READY, "任务尚未完成，暂无法阅读。")
+            return self._progress.get(job_id)
+
+    def save_progress(self, job_id, user_id, position):
+        """测试仓库通过单段预览验证位置。"""
+        with self._lock:
+            saved = self.reading_progress(job_id, user_id)
+            if position.version != (saved.version if saved else 0):
+                raise ApiError(409, ErrorCode.READING_PROGRESS_CONFLICT, "阅读进度已在其他设备更新。")
+            try:
+                result = self.preview(job_id, user_id, position.chapter_order, position.paragraph_order, 1)
+            except ApiError as exc:
+                if exc.code != ErrorCode.CHAPTER_NOT_FOUND:
+                    raise
+                result = None
+            if not result or not result.paragraphs:
+                raise ApiError(422, ErrorCode.READING_POSITION_INVALID, "阅读位置不存在。")
+            progress = ReadingProgress(
+                **position.model_dump(exclude={"version"}),
+                version=position.version + 1,
+                updated_at=_now(),
+            )
+            self._progress[job_id] = progress
+            return progress
 
     def artifact(self, job_id, user_id, fmt):
         """测试仓库没有已登记的成品。"""

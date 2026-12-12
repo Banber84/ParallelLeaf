@@ -2,6 +2,7 @@
 # -*- coding:utf-8 -*-
 
 # @contributor QiHao
+# @contributor Banber84
 
 """实现账号隔离、事务受理、游标历史和双语内容读取。"""
 
@@ -22,7 +23,7 @@ from api.repositories.interfaces import (
     UploadRecord,
     UserRecord,
 )
-from api.schemas.jobs import PreviewResponse
+from api.schemas.jobs import PreviewResponse, ReadingPosition, ReadingProgress
 
 
 _USER_SELECT = """
@@ -381,6 +382,62 @@ class MySQLJobs:
                 total_paragraphs=count,
                 paragraphs=list(cur.fetchall()),
             )
+
+    @staticmethod
+    def _reader_job(cur, job_id, user_id, *, lock=False):
+        cur.execute(
+            "SELECT status FROM translation_jobs WHERE id=%s AND user_id=%s"
+            + (" FOR UPDATE" if lock else ""),
+            (job_id, user_id),
+        )
+        row = cur.fetchone()
+        if not row:
+            raise ApiError(404, ErrorCode.JOB_NOT_FOUND, "任务不存在。")
+        if row["status"] != "succeeded":
+            raise ApiError(409, ErrorCode.JOB_NOT_READY, "任务尚未完成，暂无法阅读。")
+
+    @staticmethod
+    def _position(cur, job_id):
+        cur.execute(
+            """SELECT chapter_order,paragraph_order,language,version,updated_at
+               FROM reading_progress WHERE job_id=%s""",
+            (job_id,),
+        )
+        row = cur.fetchone()
+        if not row:
+            return None
+        row["updated_at"] = row["updated_at"].replace(tzinfo=UTC)
+        return ReadingProgress(**row)
+
+    def reading_progress(self, job_id, user_id):
+        """在同一快照中校验任务归属并读取跨设备位置。"""
+        with transaction(repeatable_read=True) as cur:
+            self._reader_job(cur, job_id, user_id)
+            return self._position(cur, job_id)
+
+    def save_progress(self, job_id, user_id, position: ReadingPosition):
+        """通过任务行锁串行化首次保存、版本更新和删除操作。"""
+        with transaction() as cur:
+            self._reader_job(cur, job_id, user_id, lock=True)
+            saved = self._position(cur, job_id)
+            if position.version != (saved.version if saved else 0):
+                raise ApiError(409, ErrorCode.READING_PROGRESS_CONFLICT, "阅读进度已在其他设备更新。")
+            cur.execute(
+                """SELECT 1 FROM job_chapters c JOIN job_paragraphs p ON p.chapter_id=c.id
+                   WHERE c.job_id=%s AND c.chapter_order=%s AND p.paragraph_order=%s""",
+                (job_id, position.chapter_order, position.paragraph_order),
+            )
+            if not cur.fetchone():
+                raise ApiError(422, ErrorCode.READING_POSITION_INVALID, "阅读位置不存在。")
+            cur.execute(
+                """INSERT INTO reading_progress(job_id, chapter_order, paragraph_order, language)
+                   VALUES (%s,%s,%s,%s) AS incoming
+                   ON DUPLICATE KEY UPDATE chapter_order=incoming.chapter_order,
+                   paragraph_order=incoming.paragraph_order, language=incoming.language,
+                   version=reading_progress.version+1""",
+                (job_id, position.chapter_order, position.paragraph_order, position.language),
+            )
+            return self._position(cur, job_id)
 
     def artifact(self, job_id, user_id, fmt):
         """取得已完成任务中指定成品的相对存储键和字节数。"""

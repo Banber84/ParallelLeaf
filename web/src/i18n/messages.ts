@@ -115,6 +115,8 @@ const english = {
   "双语预览": "Bilingual preview",
   "章节": "Chapter",
   "正在读取章节…": "Loading chapter…",
+  "其他设备已更新进度，请重新打开本书继续同步。": "Reading progress changed on another device. Reopen the book to resume syncing.",
+  "阅读进度暂未同步，仍可继续阅读。": "Progress has not synced yet. You can keep reading.",
   "显示英文": "Show English",
   "显示中文": "Show Chinese",
   "展开全部章节": "Show all chapters",

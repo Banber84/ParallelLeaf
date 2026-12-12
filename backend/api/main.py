@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 
 from api.config import get_settings
 from api.errors import ErrorCode, error_body, register_error_handlers
-from api.routers import auth, jobs, uploads
+from api.routers import auth, jobs, monitor, uploads
 
 
 def create_app() -> FastAPI:
@@ -39,6 +39,7 @@ def create_app() -> FastAPI:
     app.include_router(auth.router, prefix="/api/v1")
     app.include_router(uploads.router, prefix="/api/v1")
     app.include_router(jobs.router, prefix="/api/v1")
+    app.include_router(monitor.router, prefix="/api/v1")
     return app
 
 

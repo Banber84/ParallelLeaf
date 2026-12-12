@@ -1,37 +1,47 @@
 <!-- @contributor QiHao -->
+<!-- @contributor Banber84 -->
 <script setup lang="ts">
 import { t } from '../i18n/messages'
 import { computed, nextTick, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { BookOpen, ChevronLeft, ChevronRight } from '@lucide/vue'
-import { preview } from '../api/jobs'
-import { useSession } from '../composables/useSession'
+import { preview, readerPageSize } from '../api/jobs'
+import { useReadingProgress } from '../composables/useReadingProgress'
 import { ApiError, errorText } from '../api/client'
 
 const props = defineProps<{ jobId: string }>()
 const data = ref<Awaited<ReturnType<typeof preview>>>()
-const storageKey = 'parallelleaf.reader.' + JSON.stringify([useSession().user.value?.userId, props.jobId])
+const { restore, remember, syncIssue } = useReadingProgress(props.jobId)
 const chapter = ref(1)
 const page = ref(1)
 const showEnglish = ref(true)
 const showChinese = ref(true)
-try {
-  const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null')
-  if (Number.isSafeInteger(saved?.chapter) && saved.chapter > 0 && Number.isSafeInteger(saved.page) && saved.page > 0) {
-    chapter.value = saved.chapter
-    page.value = saved.page
-    showEnglish.value = saved.language !== 'zh'
-    showChinese.value = saved.language !== 'en'
-  }
-} catch { /* 存储不可用或记录损坏时从第一章开始。 */ }
-function remember() {
-  if (!data.value) return
+const article = ref<HTMLElement>()
+let paragraph = 1
+let disposed = false
+let scrollTimer: ReturnType<typeof setTimeout> | undefined
+
+function savePosition() {
+  if (!data.value || loading.value || error.value) return
   const language = !showEnglish.value ? 'zh' : !showChinese.value ? 'en' : 'both'
-  try {
-    localStorage.setItem(storageKey, JSON.stringify({ chapter: data.value.chapter, page: data.value.page, language }))
-  } catch { /* 存储受限时仍可阅读当前页面。 */ }
+  remember({ chapter: data.value.chapter, paragraph, language })
 }
-watch([showEnglish, showChinese], remember, { flush: 'sync' })
-const loading = ref(false)
+function saveVisibleParagraph() {
+  clearTimeout(scrollTimer)
+  scrollTimer = undefined
+  if (!article.value || loading.value) return
+  const anchor = window.innerHeight * 0.25
+  const first = Array.from(article.value.querySelectorAll<HTMLElement>('[data-paragraph]'))
+    .find(el => el.getBoundingClientRect().bottom > anchor)
+  if (!first || first.getBoundingClientRect().top >= window.innerHeight) return
+  paragraph = Number(first.dataset.paragraph)
+  savePosition()
+}
+function onScroll() {
+  clearTimeout(scrollTimer)
+  scrollTimer = setTimeout(saveVisibleParagraph, 400)
+}
+watch([showEnglish, showChinese], savePosition, { flush: 'sync' })
+const loading = ref(true)
 const error = ref('')
 const heading = ref<HTMLElement>()
 const expanded = ref(false)
@@ -51,7 +61,9 @@ const chapterLinks = computed(() => {
   return links
 })
 let request: AbortController | undefined
-async function load(nextChapter: number, nextPage: number, focus = true): Promise<void> {
+async function load(nextChapter: number, nextPage: number, focus = true, anchor?: number): Promise<void> {
+  clearTimeout(scrollTimer)
+  scrollTimer = undefined
   request?.abort()
   const controller = new AbortController()
   request = controller
@@ -64,11 +76,15 @@ async function load(nextChapter: number, nextPage: number, focus = true): Promis
     if (controller.signal.aborted) return
     if (nextPage > result.pages) return load(nextChapter, result.pages, focus)
     data.value = result
-    remember()
+    const first = result.paragraphs[0]?.order ?? 1
+    paragraph = anchor && result.paragraphs.some(p => p.order === anchor) ? anchor : first
     loading.value = false
-    if (focus) {
-      await nextTick()
-      if (!controller.signal.aborted) heading.value?.focus()
+    savePosition()
+    await nextTick()
+    if (controller.signal.aborted) return
+    if (focus) heading.value?.focus()
+    if (paragraph !== first) {
+      article.value?.querySelector<HTMLElement>(`[data-paragraph="${paragraph}"]`)?.scrollIntoView?.({ block: 'start' })
     }
   } catch (e) {
     if (controller.signal.aborted) return
@@ -78,8 +94,28 @@ async function load(nextChapter: number, nextPage: number, focus = true): Promis
     error.value = errorText(e)
   } finally { if (!controller.signal.aborted) loading.value = false }
 }
-onMounted(() => load(chapter.value, page.value, false))
-onScopeDispose(() => request?.abort())
+onMounted(async () => {
+  const saved = await restore()
+  if (disposed) return
+  if (saved) {
+    showEnglish.value = saved.language !== 'zh'
+    showChinese.value = saved.language !== 'en'
+    chapter.value = saved.chapter
+    page.value = Math.ceil(saved.paragraph / readerPageSize)
+  }
+  await load(chapter.value, page.value, false, saved?.paragraph)
+  if (!disposed) {
+    window.addEventListener('scroll', onScroll, { passive: true })
+    window.addEventListener('pagehide', saveVisibleParagraph)
+  }
+})
+onScopeDispose(() => {
+  if (scrollTimer !== undefined) saveVisibleParagraph()
+  disposed = true
+  request?.abort()
+  window.removeEventListener('scroll', onScroll)
+  window.removeEventListener('pagehide', saveVisibleParagraph)
+})
 </script>
 <template>
   <section class="reader panel">
@@ -90,6 +126,9 @@ onScopeDispose(() => request?.abort())
       </div>
       <slot />
     </div>
+    <p v-if="syncIssue" role="status" class="reader-sync">
+      {{ syncIssue === 'conflict' ? t('其他设备已更新进度，请重新打开本书继续同步。') : t('阅读进度暂未同步，仍可继续阅读。') }}
+    </p>
     <nav v-if="data" class="reader-chapters" :aria-label="t('章节')">
       <template v-for="item in chapterLinks" :key="item.key">
         <button v-if="item.chapter" :aria-current="item.chapter.order === chapter ? 'page' : undefined"
@@ -100,9 +139,9 @@ onScopeDispose(() => request?.abort())
     </nav>
     <p v-if="loading" role="status">{{ t('正在读取章节…') }}</p>
     <p v-else-if="error" class="error" role="alert">{{ error }} <button @click="load(chapter, page)">{{ t('重试') }}</button></p>
-    <article v-else-if="data" class="reader-body">
+    <article v-else-if="data" ref="article" class="reader-body">
       <h3 ref="heading" tabindex="-1">{{ current?.title }}</h3>
-      <div v-for="p in data.paragraphs" :key="p.order" class="pair" :class="{ bilingual: showEnglish && showChinese }">
+      <div v-for="p in data.paragraphs" :key="p.order" :data-paragraph="p.order" class="pair" :class="{ bilingual: showEnglish && showChinese }">
         <p v-if="showEnglish" lang="en">{{ p.source }}</p><p v-if="showChinese" lang="zh-CN">{{ p.target }}</p>
       </div>
       <nav v-if="data.pages > 1" class="pagination" :aria-label="t('章节分页')">
