@@ -98,6 +98,7 @@ const english = {
   "删除": "Delete",
   "删除中…": "Deleting…",
   "阅读预览": "Open reader",
+  "返回我的翻译": "Back to my translations",
   "返回任务详情": "Back to translation details",
   "此任务尚无可读成品。": "This translation is not ready to read.",
   "双语预览": "Bilingual preview",

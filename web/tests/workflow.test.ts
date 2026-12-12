@@ -4,6 +4,7 @@ import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
 import { defineComponent } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import UploadView from '../src/views/UploadView.vue'
+import HistoryView from '../src/views/HistoryView.vue'
 import DetailView from '../src/views/DetailView.vue'
 import BilingualPreview from '../src/components/BilingualPreview.vue'
 import FilePicker from '../src/components/FilePicker.vue'
@@ -16,7 +17,7 @@ const row = {
   job_id: 'job-a', display_title: 'Harbor', source_lang: 'en', target_lang: 'zh', created_at: '2026-12-01T00:00:00Z',
   completed_paragraphs: 3, total_paragraphs: 9, stage: 'translating', error: null, download_formats: [],
 }
-beforeEach(() => { http.mockReset(); vi.stubGlobal('fetch', http) })
+beforeEach(() => { localStorage.clear(); http.mockReset(); vi.stubGlobal('fetch', http) })
 afterEach(() => {
   for (const wrapper of wrappers.splice(0)) wrapper.unmount()
   vi.unstubAllGlobals()
@@ -113,6 +114,15 @@ it('预览按章分页，原译文按文本显示，翻页后聚焦章节标题'
   await flushPromises()
   expect(String(http.mock.calls[1][0])).toContain('page=2')
   expect(document.activeElement).toBe(wrapper.get('h3').element)
+  await wrapper.findAll('input')[0]!.setValue(false)
+  wrappers.pop()?.unmount()
+  http.mockResolvedValueOnce(response({ ...data, page: 2 }))
+  const reopened = mount(parent)
+  wrappers.push(reopened)
+  await flushPromises()
+  expect(String(http.mock.calls[2][0])).toContain('chapter_order=1&page=2')
+  expect(reopened.find('p[lang="en"]').exists()).toBe(false)
+  expect(reopened.get('p[lang="zh-CN"]').text()).toBe('港口')
 })
 
 it('长目录可展开，单语阅读跨章保留，章末与书末操作互斥', async () => {
@@ -141,4 +151,54 @@ it('长目录可展开，单语阅读跨章保留，章末与书末操作互斥'
   expect(wrapper.find('p[lang="en"]').exists()).toBe(false)
   expect(wrapper.get('.chapter-ending').text()).toBe('本书完')
   expect(wrapper.find('.chapter-ending button').exists()).toBe(false)
+})
+
+describe('翻译历史', () => {
+  async function openHistory(status = 'succeeded') {
+    http.mockResolvedValueOnce(response({ items: [
+      { ...row, status }, { ...row, job_id: 'job-b', display_title: 'Other', status: 'succeeded' },
+    ], next_cursor: null }))
+    const wrapper = mount(HistoryView, { global: { stubs: { RouterLink: { props: ['to'], template: '<a><slot /></a>' } } } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    return wrapper
+  }
+
+  it('取消确认后保留任务，只发送列表查询', async () => {
+    vi.stubGlobal('confirm', vi.fn(() => false))
+    const wrapper = await openHistory()
+    await wrapper.get('.delete-job').trigger('click')
+    expect(http).toHaveBeenCalledTimes(1)
+    expect(wrapper.findAll('.library-entry')).toHaveLength(2)
+  })
+
+  it.each([204, 404])('删除失败保留原行，重试收到 %i 后只移除对应任务', async status => {
+    vi.stubGlobal('confirm', vi.fn(() => true))
+    const wrapper = await openHistory()
+    http.mockResolvedValueOnce(response({ error: { code: 'SERVER_ERROR', message: '服务暂不可用' } }, 503))
+    await wrapper.get('.delete-job').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.library-entry')).toHaveLength(2)
+    expect(wrapper.get('.library-entry [role=alert]').text()).toContain('服务暂不可用')
+    http.mockResolvedValueOnce(status === 204 ? new Response(null, { status }) :
+      response({ error: { code: 'JOB_NOT_FOUND', message: '任务不存在。' } }, status))
+    await wrapper.get('.delete-job').trigger('click')
+    await flushPromises()
+    expect(http.mock.calls.slice(1).map(([url, init]) => [url, init?.method])).toEqual([
+      ['/api/v1/jobs/job-a', 'DELETE'], ['/api/v1/jobs/job-a', 'DELETE'],
+    ])
+    expect(wrapper.findAll('.library-entry')).toHaveLength(1)
+    expect(wrapper.get('.row-title').text()).toContain('Other')
+  })
+
+  it('活动任务完成后自动开放预览并停止查询', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const wrapper = await openHistory('pending')
+    http.mockResolvedValueOnce(response({ ...row, status: 'succeeded' }))
+    expect(wrapper.findAll('.preview-link')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(wrapper.findAll('.preview-link')).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(http.mock.calls.map(([url]) => url)).toEqual(['/api/v1/jobs?limit=20', '/api/v1/jobs/job-a'])
+  })
 })

@@ -180,7 +180,7 @@ function historyPage() {
   app.innerHTML = `<div class="eyebrow">个人书房</div><div class="page-heading"><div><h1>我的翻译</h1><p class="sub">共 ${entries.length} 项任务，最近创建的排在最前。</p></div><a class="btn primary" href="#new">新建翻译任务</a></div><section class="list card">${entries.length ? entries.map(job => {
     const status = progress(job).state;
     return `<div class="history-entry"><a class="row" href="#job/${job.id}"><div><strong>${escapeText(job.name)}</strong><small>英语 → 中文 · ${new Date(job.created).toLocaleString("zh-CN")}</small></div><span class="pill ${status === "失败" ? "failed" : ""}">${status}</span></a>
-      <div class="history-actions">${status === "成功" ? `<a class="btn" href="#preview/${job.id}">阅读预览</a>` : ""}
+      <div class="history-actions">${status === "成功" ? `<a class="btn" href="#preview/${job.id}?from=history">阅读预览</a>` : ""}
         <button type="button" class="delete-job" data-delete="${job.id}">删除</button></div></div>`;
   }).join("") : "还没有翻译任务。选择一本英文电子书开始吧。 "}</section>`;
   app.querySelector(".list").onclick = event => {
@@ -205,24 +205,33 @@ function reader() {
     ${pairs.map(([english,chinese]) => `<div class="pair">${showEnglish ? `<p lang="en">${english}</p>` : ""}${showChinese ? `<p lang="zh-CN">${chinese}</p>` : ""}</div>`).join("")}
     <div class="chapter-end">${selectedChapter + 1 < chapters.length ? `<button data-chapter="${selectedChapter + 1}">下一章</button>` : "本书完"}</div>`;
 }
-function previewPage(id) {
+function previewPage(id, fromHistory) {
   const job = jobs().find(item => item.id === id);
   if (!job) {
     app.innerHTML = '<h1>无法访问此任务</h1><a href="#history">返回我的翻译</a>';
     return;
   }
   const ready = progress(job).state === "成功";
-  app.innerHTML = `<a href="#job/${job.id}">返回任务详情</a><h1 class="reading-title">${escapeText(job.name)}</h1>
+  app.innerHTML = `<a href="${fromHistory ? "#history" : "#job/" + job.id}">${fromHistory ? "返回我的翻译" : "返回任务详情"}</a><h1 class="reading-title">${escapeText(job.name)}</h1>
     ${ready ? '<article class="reader"></article>' : '<p role="status">此任务尚无可读成品。</p>'}`;
-  if (ready) mountReader();
+  if (ready) mountReader(id);
 }
-function mountReader() {
+function mountReader(id) {
+  const key = "reading." + JSON.stringify([session, id]);
+  const saved = read(key, {});
+  selectedChapter = Number.isInteger(saved.chapter) && chapters[saved.chapter] ? saved.chapter : 0;
+  showEnglish = saved.language !== "zh";
+  showChinese = saved.language !== "en";
+  function remember() {
+    save(key, { chapter: selectedChapter, language: !showEnglish ? "zh" : !showChinese ? "en" : "both" });
+  }
   const preview = app.querySelector(".reader");
   preview.innerHTML = reader();
   preview.onclick = event => {
     const button = event.target.closest("[data-chapter]");
     if (!button) return;
     selectedChapter = Number(button.dataset.chapter);
+    remember();
     preview.innerHTML = reader();
     app.querySelector(".chapter-title").focus();
   };
@@ -230,6 +239,7 @@ function mountReader() {
     const control = event.target;
     if (control.id === "english") showEnglish = control.checked;
     else showChinese = control.checked;
+    remember();
     preview.innerHTML = reader();
     document.getElementById(control.id).focus();
   };
@@ -242,7 +252,7 @@ function detail(id) {
   const completed = p.state === "成功";
   const failed = p.state === "失败";
   app.innerHTML = `<a href="#history">我的翻译</a><h1 style="margin-top:18px">${escapeText(job.name)}</h1><p class="meta">英语 → 中文 · 任务 ID <small>${job.id}</small></p><section class="card"><span class="pill ${failed ? "failed" : ""}">${p.state}</span><h2 style="margin-top:16px">${p.phase}</h2>${p.count !== undefined ? `<label for="progress">已完成 ${p.count} / 9 段翻译</label><progress id="progress" class="bar" value="${p.count}" max="9"></progress>` : ""}${completed ? `<div class="actions"><a class="btn primary" href="#preview/${job.id}">阅读预览</a><a download class="btn" href="samples/harbor.epub">下载 EPUB</a><a download class="btn" href="samples/harbor.pdf">下载 PDF</a></div>` : failed ? job.scenario === "scan" ? '<a class="btn" href="#new">更换文件</a>' : '<button id="retry">重试原任务</button>' : '<p class="sub">可以关闭此页，稍后从“我的翻译”查看进度。</p>'}</section>${completed ? '<article class="reader"></article>' : ""}`;
-  if (completed) mountReader();
+  if (completed) mountReader(id);
   if (completed && location.protocol === "file:") {
     for (const link of app.querySelectorAll("a[download]")) {
       const filename = link.getAttribute("href").split("/").pop();
@@ -331,12 +341,15 @@ function render() {
     if (route !== "register" && route !== "login") returnTo = route;
     auth(route === "register");
   } else if (route.startsWith("job/")) detail(route.slice(4));
-  else if (route.startsWith("preview/")) previewPage(route.slice(8));
+  else if (route.startsWith("preview/")) {
+    const [id, query] = route.slice(8).split("?");
+    previewPage(id, new URLSearchParams(query).get("from") === "history");
+  }
   else if (route === "settings") settingsPage();
   else if (route === "history") {
     historyPage();
     if (jobs().some(j => ["处理中","排队中"].includes(progress(j).state))) timer = setTimeout(render, 2000);
   } else newJob();
 }
-window.addEventListener("hashchange", () => { selectedChapter = 0; render(); window.scrollTo(0,0); });
+window.addEventListener("hashchange", () => { render(); window.scrollTo(0,0); });
 render();

@@ -2,9 +2,9 @@
 <script setup lang="ts">
 import { t } from '../i18n/messages'
 import { locale } from '../composables/usePreferences'
-import { computed, onMounted, onScopeDispose, ref } from 'vue'
+import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { ArrowRight, BookOpen, ChevronRight, LibraryBig, Plus } from '@lucide/vue'
-import { deleteJob, history, type JobSummary } from '../api/jobs'
+import { deleteJob, detail, history, type JobSummary } from '../api/jobs'
 import { ApiError, errorText } from '../api/client'
 import JobStatus from '../components/JobStatus.vue'
 
@@ -16,6 +16,31 @@ const deleting = ref('')
 const deleteError = ref<{ id: string; message: string }>()
 const scope = new AbortController()
 const date = computed(() => new Intl.DateTimeFormat(locale.value, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }))
+const activeJobs = computed(() => items.value.filter(item => item.status === 'running' || item.status === 'pending'))
+// 只查询已加载列表中的活动任务，保留列表顺序与分页游标。
+watch(() => activeJobs.value.length > 0, (active, _, cleanup) => {
+  if (!active) return
+  const controller = new AbortController()
+  let timer = setTimeout(refreshStatuses, 2000)
+  cleanup(() => { clearTimeout(timer); controller.abort() })
+  async function refreshStatuses() {
+    for (const item of activeJobs.value) {
+      if (controller.signal.aborted) return
+      try {
+        const updated = await detail(item.jobId, controller.signal)
+        if (!controller.signal.aborted) item.status = updated.status
+      } catch (e) {
+        if (controller.signal.aborted) return
+        if (e instanceof ApiError && e.code === 'JOB_NOT_FOUND') {
+          items.value = items.value.filter(job => job.jobId !== item.jobId)
+          if (!items.value.length && cursor.value) await load()
+        }
+        // 临时连接错误保留当前状态，在下一轮查询时恢复。
+      }
+    }
+    if (!controller.signal.aborted && activeJobs.value.length) timer = setTimeout(refreshStatuses, 2000)
+  }
+})
 async function load() {
   if (busy.value) return
   busy.value = true
@@ -63,7 +88,7 @@ onScopeDispose(() => scope.abort())
         <JobStatus :status="item.status" /><ChevronRight class="row-arrow" :size="18" />
       </RouterLink>
       <div class="history-actions">
-        <RouterLink v-if="item.status === 'succeeded'" class="preview-link" :to="'/jobs/' + item.jobId + '/preview'">
+        <RouterLink v-if="item.status === 'succeeded'" class="preview-link" :to="{ path: '/jobs/' + item.jobId + '/preview', state: { fromLibrary: true } }">
           {{ t('阅读预览') }}
         </RouterLink>
         <button type="button" class="delete-job" :disabled="!!deleting" @click="remove(item)">
