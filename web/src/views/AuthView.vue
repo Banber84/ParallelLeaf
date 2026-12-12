@@ -92,7 +92,7 @@ async function submit() {
 </script>
 
 <template>
-  <div class="auth-page">
+  <div class="auth-page" :class="{ 'login-page': !settingPassword }">
     <header class="auth-header">
       <BrandMark />
       <div class="auth-actions">

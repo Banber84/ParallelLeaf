@@ -28,6 +28,7 @@ async function setup(page: typeof UploadView | typeof DetailView, path: string) 
     { path: '/jobs', component: { template: '<div />' } },
     { path: '/jobs/new', component: UploadView },
     { path: '/jobs/:jobId', component: DetailView, props: true },
+    { path: '/jobs/:jobId/preview', component: { template: '<div />' } },
   ] })
   await router.push(path)
   const global = { plugins: [router] }
@@ -66,6 +67,45 @@ describe('文件预检与创建', () => {
 })
 
 describe('详情状态与轮询', () => {
+  it.each([null, 0])('解析时总段数为 %s，保留阶段且不显示百分比', async total => {
+    http.mockResolvedValueOnce(response({ ...row, status: 'running', stage: 'parsing',
+      completed_paragraphs: 0, total_paragraphs: total }))
+    const { wrapper } = await setup(DetailView, '/jobs/job-a')
+    await flushPromises()
+    expect(wrapper.text()).toContain('正在解析原书')
+    expect(wrapper.text()).not.toContain('%')
+  })
+
+  it('枝叶按轮询结果更新，段落翻译达到 100% 后仍须等待两种成品生成', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const translated = { ...row, completed_paragraphs: 9, stage: 'exporting' }
+    http.mockResolvedValueOnce(response({ ...row, status: 'running' }))
+      .mockResolvedValueOnce(response({ ...translated, status: 'running' }))
+      .mockResolvedValueOnce(response({ ...translated, status: 'succeeded', download_formats: ['epub', 'pdf'] }))
+      .mockResolvedValueOnce(response({ chapters: [{ chapter_order: 1, title: 'First Light' }],
+        chapter_order: 1, page: 1, page_size: 50, total_paragraphs: 1,
+        paragraphs: [{ paragraph_order: 1, source_text: 'Sea', target_text: '海' }] }))
+    const { wrapper } = await setup(DetailView, '/jobs/job-a')
+    await flushPromises()
+    expect(wrapper.find('progress').exists()).toBe(false)
+    expect(wrapper.find('.branch-progress svg').exists()).toBe(true)
+    expect(wrapper.get('[role=progressbar]').attributes()).toMatchObject({ 'aria-valuenow': '3', 'aria-valuemax': '9' })
+    expect(wrapper.text()).toContain('33%')
+
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(wrapper.text()).toContain('正在生成 EPUB 和 PDF')
+    expect(wrapper.text()).toContain('已翻译 9 / 9 段')
+    expect(wrapper.text()).toContain('100%')
+    expect(wrapper.get('[role=progressbar]').attributes('aria-valuenow')).toBe('9')
+    expect(wrapper.find('.downloads, .reader').exists()).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(wrapper.text()).toContain('下载 EPUB')
+    expect(wrapper.text()).toContain('下载 PDF')
+    expect(wrapper.get('.reader a').attributes('href')).toBe('/jobs/job-a/preview')
+    expect(wrapper.get('.reader .pair').text()).toContain('海')
+  })
+
   it('完成一次查询后再轮询，离开时取消在途请求和定时器', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     http.mockResolvedValueOnce(response({ ...row, status: 'running' }))
@@ -91,6 +131,8 @@ describe('详情状态与轮询', () => {
     await flushPromises()
     await vi.advanceTimersByTimeAsync(4000)
     expect(http).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('已翻译 3 / 9 段')
+    expect(wrapper.text()).toContain('33%')
     await wrapper.get('button.primary').trigger('click')
     await flushPromises()
     expect(http.mock.calls[1][0]).toBe('/api/v1/jobs/job-a/retry')

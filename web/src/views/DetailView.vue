@@ -1,13 +1,14 @@
 <!-- @contributor QiHao -->
 <script setup lang="ts">
 import { t } from '../i18n/messages'
-import { computed, onScopeDispose, ref } from 'vue'
+import { computed, onScopeDispose, ref, watch } from 'vue'
 import { ArrowLeft, BookOpen, Download, RefreshCw } from '@lucide/vue'
 import { serviceMessage } from '../i18n/errors'
 import { download, retryJob, type Format } from '../api/jobs'
 import { ApiError, errorText } from '../api/client'
 import { useJobPolling } from '../composables/useJobPolling'
 import BilingualPreview from '../components/BilingualPreview.vue'
+import BranchProgress from '../components/BranchProgress.vue'
 import JobStatus from '../components/JobStatus.vue'
 
 const props = defineProps<{ jobId: string }>()
@@ -20,8 +21,16 @@ const fileErrors = ref<Partial<Record<Format, string>>>({})
 const scope = new AbortController()
 onScopeDispose(() => scope.abort())
 
+// 只有在本页等到任务成功时才短暂展示完成标记，直接打开成品时立即阅读。
+const finishing = ref(false)
+watch(() => job.value?.status, (status, previous) => {
+  finishing.value = status === 'succeeded' && (previous === 'running' || previous === 'pending')
+    && !!window.matchMedia?.('(prefers-reduced-motion: no-preference)').matches
+})
+
 const stage = computed(() => {
   if (!job.value) return ''
+  if (job.value.status === 'succeeded') return t('已完成')
   if (job.value.status === 'pending') return job.value.stage ? t('已重新排队') : t('等待后台处理')
   if (job.value.status === 'failed') return ({ parsing: t('原书解析失败'), translating: t('翻译失败'), exporting: t('成品生成失败') })[job.value.stage ?? 'translating']
   return ({ parsing: t('正在解析原书'), translating: t('正在翻译段落'), exporting: t('正在生成 EPUB 和 PDF') })[job.value.stage ?? 'parsing']
@@ -57,6 +66,24 @@ async function save(format: Format) {
     <p v-if="reusedJob" class="notice" role="status">{{ t('这份文件已有翻译任务，已打开原任务。') }}</p>
     <header class="detail-heading"><JobStatus :status="job.status" /><h1>{{ job.title }}</h1>
       <p class="meta">{{ t('英语 → 中文') }} <span>{{ t('任务 ID') }} · {{ job.jobId }}</span></p></header>
+    <div v-if="job.status !== 'succeeded' || finishing" :class="{ finishing }"
+      @animationend.self="finishing = false" @animationcancel.self="finishing = false">
+      <div class="progress-clip">
+        <section class="progress-panel panel">
+          <h2 aria-live="polite">{{ stage }}</h2>
+          <BranchProgress v-if="job.total || job.status !== 'failed'" :job="job" :paused="!!error" />
+          <template v-if="job.status === 'failed'">
+            <p class="error">{{ job.error ? serviceMessage(job.error.code, job.error.message) : t('处理失败，请更换文件重试。') }}</p>
+            <button v-if="job.error?.retryable" class="primary" :disabled="retrying" @click="retry"><RefreshCw :size="16" />{{ t('重试原任务') }}</button>
+            <RouterLink v-else class="primary" to="/jobs/new">{{ t('更换文件') }}</RouterLink>
+            <p v-if="retryError" class="error" role="alert">{{ retryError }}</p>
+          </template>
+        </section>
+        <p v-if="job.status === 'pending' || job.status === 'running'" class="hint">
+          {{ t('可以关闭此页，稍后从“我的翻译”找回这本书。') }}
+        </p>
+      </div>
+    </div>
     <template v-if="job.status === 'succeeded'">
       <div class="downloads">
         <div v-for="format in job.formats" :key="format">
@@ -69,19 +96,15 @@ async function save(format: Format) {
         <RouterLink class="primary" :to="'/jobs/' + jobId + '/preview'"><BookOpen :size="17" />{{ t('阅读预览') }}</RouterLink>
       </BilingualPreview>
     </template>
-    <section v-else class="progress-panel panel">
-      <h2 aria-live="polite">{{ stage }}</h2>
-      <template v-if="job.total !== null">
-        <p>{{ t('已翻译 {done} / {total} 段', { done: job.completed ?? 0, total: job.total }) }}</p>
-        <progress v-if="job.total > 0" :aria-label="t('翻译进度')" :value="job.completed" :max="job.total"></progress>
-      </template>
-      <template v-if="job.status === 'failed'">
-        <p class="error">{{ job.error ? serviceMessage(job.error.code, job.error.message) : t('处理失败，请更换文件重试。') }}</p>
-        <button v-if="job.error?.retryable" class="primary" :disabled="retrying" @click="retry"><RefreshCw :size="16" />{{ t('重试原任务') }}</button>
-        <RouterLink v-else class="primary" to="/jobs/new">{{ t('更换文件') }}</RouterLink>
-        <p v-if="retryError" class="error" role="alert">{{ retryError }}</p>
-      </template>
-      <p v-else class="hint">{{ t('可以关闭此页，稍后从“我的翻译”找回这本书。') }}</p>
-    </section>
   </template>
 </template>
+
+<style scoped>
+.progress-clip .hint { margin-top: 14px; }
+.finishing { display: grid; animation: fold .36s ease-in-out 1.45s forwards; }
+.finishing .progress-clip { overflow: hidden; }
+@keyframes fold {
+  from { grid-template-rows: 1fr; opacity: 1; }
+  to { grid-template-rows: 0fr; opacity: 0; }
+}
+</style>
