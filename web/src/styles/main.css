@@ -133,7 +133,14 @@ h2 { font-size: 1.5rem; } h3 { font-size: 1.45rem; }
 .empty-state p { margin: 9px 0 24px; color: var(--muted); }
 .library { border-block: 1px solid var(--line); }
 .book-row { display: flex; align-items: center; gap: 18px; text-decoration: none; padding: 18px 12px; color: var(--ink); }
-.book-row + .book-row { border-top: 1px solid var(--line); }
+.history-actions { display: flex; align-items: center; gap: 8px; }
+.delete-job { color: var(--error); padding: 6px 10px; }
+.history-error { flex-basis: 100%; }
+.library-entry { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.library-entry .book-row { flex: 1; min-width: 0; }
+.preview-link { flex: none; border: 1px solid var(--control-line); border-radius: 5px; padding: 6px 10px; text-decoration: none; }
+.preview-link:hover { border-color: var(--green); }
+.library-entry + .library-entry { border-top: 1px solid var(--line); }
 .book-row:hover { background: var(--soft); }
 .book-icon { width: 42px; height: 54px; display: grid; place-items: center; flex: none; background: var(--selected); color: var(--icon-ink); border-radius: 2px 5px 5px 2px; border-left: 4px solid #a9bba5; }
 .row-title { flex: 1; min-width: 0; }
@@ -165,14 +172,26 @@ h2 { font-size: 1.5rem; } h3 { font-size: 1.45rem; }
 .progress-panel p, .progress-panel button, .progress-panel a { margin-top: 14px; }
 progress { width: 100%; height: 10px; accent-color: var(--green); }
 .downloads { flex-wrap: wrap; align-items: flex-start; }
+.reading-room { max-width: 76rem; margin: 0 auto; padding: clamp(24px, 5vw, 64px) clamp(16px, 4vw, 48px); }
 .reader-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--line); padding-bottom: 18px; }
-.chapter-select { display: flex; align-items: center; gap: 8px; font-size: .9rem; min-width: 0; }
+.reader-languages, .reader-chapters { display: flex; flex-wrap: wrap; gap: 8px 14px; }
+.reader-languages label { display: inline-flex; align-items: center; gap: 6px; }
+.reader-languages input { accent-color: var(--green); }
+.reader-chapters { margin-top: 16px; }
+.reader-chapters button { max-width: 100%; overflow-wrap: anywhere; padding: 5px 12px; }
+.reader-chapters [aria-current] { background: var(--selected); border-color: var(--green); font-weight: 600; }
+.chapter-ending { text-align: center; margin-top: 22px; color: var(--muted); }
+@media (min-width: 721px) {
+  .pair.bilingual { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); column-gap: 28px; }
+  .pair.bilingual p + p { margin: 0; }
+}
 select { min-width: 0; max-width: 100%; padding: 7px; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 4px; }
-.reader-body { max-width: 47rem; overflow-wrap: anywhere; }
+.reader-body { overflow-wrap: anywhere; }
 .reader-body h3 { margin: 25px 0 8px; }
 .pair { padding: 17px 0; border-bottom: 1px solid var(--line); }
-.pair p:first-child { font: 1.27rem/1.55 Georgia,serif; }
-.pair p+p { margin-top: 5px; color: var(--muted); }
+.pair p[lang="en"] { font: 1.27rem/1.55 Georgia,serif; }
+.pair p[lang="zh-CN"] { color: var(--muted); }
+.pair p + p { margin-top: 5px; }
 .pagination { justify-content: space-between; margin-top: 20px; }
 .pagination svg { width: 16px; }
 .connection-page { width: min(90%, 560px); margin: 12vh auto; }
@@ -231,13 +250,14 @@ select { min-width: 0; max-width: 100%; padding: 7px; color: var(--ink); backgro
   .account-name { display: none; }
   .content { padding: 26px 18px 50px; }
   .page-heading { align-items: flex-start; flex-wrap: wrap; margin-bottom: 20px; padding-bottom: 20px; }
+  .library-entry { gap: 0; padding-bottom: 10px; }
+  .library-entry .book-row { flex-basis: 100%; }
   .book-row { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 4px 10px; padding: 14px 0; }
   .book-icon { grid-row: 1 / 3; }
   .row-title { grid-column: 2/4; }
   .book-row .status-pill { grid-column: 2; }
   .row-arrow { grid-column: 3; }
   .reader-tools { align-items: flex-start; }
-  .chapter-select { width: 100%; }
   .meta { flex-direction: column; }
   .pagination { flex-wrap: wrap; }
 }

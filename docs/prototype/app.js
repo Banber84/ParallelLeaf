@@ -9,6 +9,8 @@ const title = "The Harbor Notebook";
 let timer;
 let uploadEvents;
 let selectedChapter = 0;
+let showEnglish = true;
+let showChinese = true;
 let returnTo = "";
 let session = sessionStorage.getItem(prefix + "session") || "";
 
@@ -177,12 +179,60 @@ function historyPage() {
   const entries = jobs().sort((a,b) => b.created - a.created);
   app.innerHTML = `<div class="eyebrow">个人书房</div><div class="page-heading"><div><h1>我的翻译</h1><p class="sub">共 ${entries.length} 项任务，最近创建的排在最前。</p></div><a class="btn primary" href="#new">新建翻译任务</a></div><section class="list card">${entries.length ? entries.map(job => {
     const status = progress(job).state;
-    return `<a class="row" href="#job/${job.id}"><div><strong>${escapeText(job.name)}</strong><small>英语 → 中文 · ${new Date(job.created).toLocaleString("zh-CN")}</small></div><span class="pill ${status === "失败" ? "failed" : ""}">${status}</span></a>`;
+    return `<div class="history-entry"><a class="row" href="#job/${job.id}"><div><strong>${escapeText(job.name)}</strong><small>英语 → 中文 · ${new Date(job.created).toLocaleString("zh-CN")}</small></div><span class="pill ${status === "失败" ? "failed" : ""}">${status}</span></a>
+      <div class="history-actions">${status === "成功" ? `<a class="btn" href="#preview/${job.id}">阅读预览</a>` : ""}
+        <button type="button" class="delete-job" data-delete="${job.id}">删除</button></div></div>`;
   }).join("") : "还没有翻译任务。选择一本英文电子书开始吧。 "}</section>`;
+  app.querySelector(".list").onclick = event => {
+    const button = event.target.closest("[data-delete]");
+    if (!button) return;
+    const job = entries.find(entry => entry.id === button.dataset.delete);
+    if (!job || !window.confirm(`永久删除《${job.name}》？原书、译文和成品将一起删除。`)) return;
+    save("jobs." + session, jobs().filter(entry => entry.id !== job.id));
+    render();
+  };
 }
 function reader() {
   const [en, zh, pairs] = chapters[selectedChapter];
-  return `<article class="reader"><h2>双语预览</h2><label for="chapter">章节目录</label><select id="chapter">${chapters.map((c,i) => `<option value="${i}" ${i === selectedChapter ? "selected" : ""}>第 ${i+1} 章 · ${c[1]}</option>`).join("")}</select><h3 class="chapter-title">${en} / ${zh}</h3>${pairs.map(([english,chinese]) => `<div class="pair"><p lang="en">${english}</p><p>${chinese}</p></div>`).join("")}</article>`;
+  return `<h2>双语预览</h2>
+    <div class="language-options">
+      <label><input type="checkbox" id="english" ${showEnglish ? "checked" : ""} ${showChinese ? "" : "disabled"}>显示英文</label>
+      <label><input type="checkbox" id="chinese" ${showChinese ? "checked" : ""} ${showEnglish ? "" : "disabled"}>显示中文</label>
+    </div>
+    <nav class="chapter-buttons" aria-label="章节目录">${chapters.map((c,i) =>
+      `<button data-chapter="${i}" ${i === selectedChapter ? 'aria-current="page"' : ""}>第 ${i+1} 章 · ${c[1]}</button>`).join("")}</nav>
+    <h3 class="chapter-title" tabindex="-1">${en} / ${zh}</h3>
+    ${pairs.map(([english,chinese]) => `<div class="pair">${showEnglish ? `<p lang="en">${english}</p>` : ""}${showChinese ? `<p lang="zh-CN">${chinese}</p>` : ""}</div>`).join("")}
+    <div class="chapter-end">${selectedChapter + 1 < chapters.length ? `<button data-chapter="${selectedChapter + 1}">下一章</button>` : "本书完"}</div>`;
+}
+function previewPage(id) {
+  const job = jobs().find(item => item.id === id);
+  if (!job) {
+    app.innerHTML = '<h1>无法访问此任务</h1><a href="#history">返回我的翻译</a>';
+    return;
+  }
+  const ready = progress(job).state === "成功";
+  app.innerHTML = `<a href="#job/${job.id}">返回任务详情</a><h1 class="reading-title">${escapeText(job.name)}</h1>
+    ${ready ? '<article class="reader"></article>' : '<p role="status">此任务尚无可读成品。</p>'}`;
+  if (ready) mountReader();
+}
+function mountReader() {
+  const preview = app.querySelector(".reader");
+  preview.innerHTML = reader();
+  preview.onclick = event => {
+    const button = event.target.closest("[data-chapter]");
+    if (!button) return;
+    selectedChapter = Number(button.dataset.chapter);
+    preview.innerHTML = reader();
+    app.querySelector(".chapter-title").focus();
+  };
+  preview.onchange = event => {
+    const control = event.target;
+    if (control.id === "english") showEnglish = control.checked;
+    else showChinese = control.checked;
+    preview.innerHTML = reader();
+    document.getElementById(control.id).focus();
+  };
 }
 function detail(id) {
   const list = jobs();
@@ -191,7 +241,8 @@ function detail(id) {
   const p = progress(job);
   const completed = p.state === "成功";
   const failed = p.state === "失败";
-  app.innerHTML = `<a href="#history">我的翻译</a><h1 style="margin-top:18px">${escapeText(job.name)}</h1><p class="meta">英语 → 中文 · 任务 ID <small>${job.id}</small></p><section class="card"><span class="pill ${failed ? "failed" : ""}">${p.state}</span><h2 style="margin-top:16px">${p.phase}</h2>${p.count !== undefined ? `<label for="progress">已完成 ${p.count} / 9 段翻译</label><progress id="progress" class="bar" value="${p.count}" max="9"></progress>` : ""}${completed ? '<div class="actions"><a download class="btn primary" href="samples/harbor.epub">下载 EPUB</a><a download class="btn" href="samples/harbor.pdf">下载 PDF</a></div>' : failed ? job.scenario === "scan" ? '<a class="btn" href="#new">更换文件</a>' : '<button id="retry">重试原任务</button>' : '<p class="sub">可以关闭此页，稍后从“我的翻译”查看进度。</p>'}</section>${completed ? reader() : ""}`;
+  app.innerHTML = `<a href="#history">我的翻译</a><h1 style="margin-top:18px">${escapeText(job.name)}</h1><p class="meta">英语 → 中文 · 任务 ID <small>${job.id}</small></p><section class="card"><span class="pill ${failed ? "failed" : ""}">${p.state}</span><h2 style="margin-top:16px">${p.phase}</h2>${p.count !== undefined ? `<label for="progress">已完成 ${p.count} / 9 段翻译</label><progress id="progress" class="bar" value="${p.count}" max="9"></progress>` : ""}${completed ? `<div class="actions"><a class="btn primary" href="#preview/${job.id}">阅读预览</a><a download class="btn" href="samples/harbor.epub">下载 EPUB</a><a download class="btn" href="samples/harbor.pdf">下载 PDF</a></div>` : failed ? job.scenario === "scan" ? '<a class="btn" href="#new">更换文件</a>' : '<button id="retry">重试原任务</button>' : '<p class="sub">可以关闭此页，稍后从“我的翻译”查看进度。</p>'}</section>${completed ? '<article class="reader"></article>' : ""}`;
+  if (completed) mountReader();
   if (completed && location.protocol === "file:") {
     for (const link of app.querySelectorAll("a[download]")) {
       const filename = link.getAttribute("href").split("/").pop();
@@ -199,8 +250,6 @@ function detail(id) {
       link.href = sampleDownloads[filename.split(".").pop()];
     }
   }
-  const chapter = app.querySelector("#chapter");
-  if (chapter) chapter.onchange = () => { selectedChapter = Number(chapter.value); detail(id); app.querySelector("#chapter").focus(); };
   const retry = app.querySelector("#retry");
   if (retry) retry.onclick = () => {
     job.resumePdf = job.scenario === "pdf";
@@ -253,6 +302,7 @@ function render() {
   uploadEvents?.abort();
   const route = location.hash.slice(1) || "new";
   document.body.classList.toggle("workspace", Boolean(session));
+  document.body.classList.toggle("reading-room", Boolean(session) && route.startsWith("preview/"));
   nav.hidden = !session;
   const accountPanel = document.querySelector(".account-panel");
   accountPanel.hidden = !session;
@@ -281,6 +331,7 @@ function render() {
     if (route !== "register" && route !== "login") returnTo = route;
     auth(route === "register");
   } else if (route.startsWith("job/")) detail(route.slice(4));
+  else if (route.startsWith("preview/")) previewPage(route.slice(8));
   else if (route === "settings") settingsPage();
   else if (route === "history") {
     historyPage();

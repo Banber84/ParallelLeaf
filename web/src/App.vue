@@ -41,6 +41,9 @@ async function reconnect() {
     <BrandMark /><h1>{{ t('暂时无法连接书房') }}</h1><p role="alert">{{ restoreError }}</p>
     <button class="primary" :disabled="busy" @click="reconnect">{{ t('重新连接') }}</button> <RouterLink to="/settings">{{ t('设置') }}</RouterLink>
   </main>
+  <main v-else-if="user && route.name === 'preview'" class="reading-room">
+    <RouterView :key="route.path + user.userId" />
+  </main>
   <div v-else-if="user && !route.meta.public" class="workspace">
     <aside class="rail">
       <RouterLink to="/jobs" class="brand-link" :aria-label="t('ParallelLeaf 我的翻译')"><BrandMark /></RouterLink>

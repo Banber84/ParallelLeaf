@@ -53,6 +53,10 @@ export async function detail(id: string, signal: AbortSignal) {
     total: row.total_paragraphs, error: row.error, formats: row.download_formats }
 }
 
+export async function deleteJob(id: string, signal: AbortSignal) {
+  await request(jobPath(id), { method: 'DELETE', signal })
+}
+
 export async function retryJob(id: string, signal: AbortSignal) {
   await request(jobPath(id) + '/retry', { method: 'POST', signal })
 }

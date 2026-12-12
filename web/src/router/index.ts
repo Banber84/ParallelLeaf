@@ -9,6 +9,7 @@ import AuthView from '../views/AuthView.vue'
 import HistoryView from '../views/HistoryView.vue'
 import UploadView from '../views/UploadView.vue'
 import DetailView from '../views/DetailView.vue'
+import PreviewView from '../views/PreviewView.vue'
 
 export const router = createRouter({
   history: createWebHistory(),
@@ -22,13 +23,14 @@ export const router = createRouter({
     { path: '/jobs', component: HistoryView, meta: { title: '我的翻译' } },
     { path: '/jobs/new', component: UploadView, meta: { title: '新建任务' } },
     { path: '/jobs/:jobId', component: DetailView, props: true, meta: { title: '任务详情' } },
+    { path: '/jobs/:jobId/preview', name: 'preview', component: PreviewView, props: true, meta: { title: '双语预览' } },
     { path: '/:pathMatch(.*)*', redirect: '/jobs' },
   ],
   scrollBehavior: (_to, _from, saved) => saved ?? { top: 0 },
 })
 
 export function returnTarget(value: unknown) {
-  return typeof value === 'string' && (value === '/account' || /^\/jobs(?:\/[\w-]+)?$/.test(value)) ? value : '/jobs'
+  return typeof value === 'string' && (value === '/account' || /^\/jobs(?:\/[\w-]+(?:\/preview)?)?$/.test(value)) ? value : '/jobs'
 }
 router.beforeEach(async to => {
   const { user, restore, restoreError } = useSession()

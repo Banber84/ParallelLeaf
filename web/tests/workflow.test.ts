@@ -114,3 +114,31 @@ it('预览按章分页，原译文按文本显示，翻页后聚焦章节标题'
   expect(String(http.mock.calls[1][0])).toContain('page=2')
   expect(document.activeElement).toBe(wrapper.get('h3').element)
 })
+
+it('长目录可展开，单语阅读跨章保留，章末与书末操作互斥', async () => {
+  const chapters = Array.from({ length: 12 }, (_, i) => ({ chapter_order: i + 1, title: 'Chapter ' + (i + 1) }))
+  http.mockImplementation(async url => {
+    const query = new URL(String(url), 'https://example.test').searchParams
+    const order = Number(query.get('chapter_order'))
+    return response({ chapters, chapter_order: order, page: Number(query.get('page')), page_size: 50,
+      total_paragraphs: order === 1 ? 51 : 1,
+      paragraphs: [{ paragraph_order: 1, source_text: 'Sea', target_text: '海' }] })
+  })
+  const wrapper = mount(BilingualPreview, { props: { jobId: 'job-a' } })
+  wrappers.push(wrapper)
+  await flushPromises()
+  expect(wrapper.find('.chapter-ending').exists()).toBe(false)
+  await wrapper.get('[aria-label="展开全部章节"]').trigger('click')
+  expect(wrapper.findAll('.reader-chapters button').filter(b => b.text().startsWith('Chapter'))).toHaveLength(12)
+  const [english, chinese] = wrapper.findAll('input')
+  await english!.setValue(false)
+  expect(chinese!.element.disabled).toBe(true)
+  await wrapper.findAll('.reader-chapters button').find(b => b.text() === 'Chapter 11')!.trigger('click')
+  await flushPromises()
+  await wrapper.get('.chapter-ending button').trigger('click')
+  await flushPromises()
+  expect(wrapper.get('h3').text()).toBe('Chapter 12')
+  expect(wrapper.find('p[lang="en"]').exists()).toBe(false)
+  expect(wrapper.get('.chapter-ending').text()).toBe('本书完')
+  expect(wrapper.find('.chapter-ending button').exists()).toBe(false)
+})

@@ -2,13 +2,13 @@
 <script setup lang="ts">
 import { t } from '../i18n/messages'
 import { computed, onScopeDispose, ref } from 'vue'
-import { ArrowLeft, Download, RefreshCw } from '@lucide/vue'
+import { ArrowLeft, BookOpen, Download, RefreshCw } from '@lucide/vue'
 import { serviceMessage } from '../i18n/errors'
 import { download, retryJob, type Format } from '../api/jobs'
 import { ApiError, errorText } from '../api/client'
 import { useJobPolling } from '../composables/useJobPolling'
-import JobStatus from '../components/JobStatus.vue'
 import BilingualPreview from '../components/BilingualPreview.vue'
+import JobStatus from '../components/JobStatus.vue'
 
 const props = defineProps<{ jobId: string }>()
 const { job, error, missing, refresh } = useJobPolling(props.jobId)
@@ -58,8 +58,10 @@ async function save(format: Format) {
     <header class="detail-heading"><JobStatus :status="job.status" /><h1>{{ job.title }}</h1>
       <p class="meta">{{ t('英语 → 中文') }} <span>{{ t('任务 ID') }} · {{ job.jobId }}</span></p></header>
     <template v-if="job.status === 'succeeded'">
-      <div class="downloads"><div v-for="format in job.formats" :key="format">
-        <button :class="{ primary: format === 'epub' }" :disabled="downloading[format]" @click="save(format)">
+      <div class="downloads">
+        <RouterLink class="primary" :to="'/jobs/' + jobId + '/preview'"><BookOpen :size="17" />{{ t('阅读预览') }}</RouterLink>
+        <div v-for="format in job.formats" :key="format">
+        <button :disabled="downloading[format]" @click="save(format)">
           <Download :size="17" />{{ downloading[format] ? t('下载中…') : t('下载') + ' ' + format.toUpperCase() }}
         </button>
         <p v-if="fileErrors[format]" class="error" role="alert">{{ fileErrors[format] }}</p>
