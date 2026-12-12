@@ -64,15 +64,9 @@ services:
     restart: unless-stopped
     environment:
       <<: *backend-env
+      TRANSLATION_MODE: "${TRANSLATION_MODE:-deepl}"
       DEEPL_AUTH_KEY: "${DEEPL_AUTH_KEY:-}"
-    command:
-      - sh
-      - -ec
-      - |
-        if [ -n "$${DEEPL_AUTH_KEY}" ]; then
-          exec python -m worker.database_worker
-        fi
-        exec python -m worker.database_worker --translations tests/fixtures/harbor-zh.json
+    command: ["python", "-m", "worker.database_worker"]
     volumes:
       - books:/data/books
     depends_on:

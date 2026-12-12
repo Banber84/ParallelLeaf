@@ -2,6 +2,7 @@
 # -*- coding:utf-8 -*-
 
 # @contributor QiHao
+# @contributor Banber84
 
 """轮询 MySQL 队列，从同一份有序原译文生成两种受保护的成品。"""
 
@@ -25,8 +26,7 @@ from worker.parsers import parse_book
 from worker.translation import (
     TranslationError,
     batches,
-    deepl_translator,
-    fixture_translator,
+    create_translator,
     translate_filtered,
     pieces,
 )
@@ -203,12 +203,13 @@ def main():
     parser.add_argument("--once", action="store_true", help="执行一次扫描后退出")
     parser.add_argument("--translations", type=Path, help="使用离线样书词典")
     args = parser.parse_args()
-    settings = get_settings()
-    translate = (
-        fixture_translator(args.translations.read_bytes())
-        if args.translations
-        else deepl_translator(settings.deepl_auth_key.get_secret_value())
-    )
+    try:
+        settings = get_settings()
+        _, translate = create_translator(settings, args.translations)
+    except (OSError, TypeError, ValueError) as exc:
+        parser.error(str(exc))
+    mode = "fixture" if args.translations else settings.translation_mode
+    print(f"Worker 翻译模式为 {mode}。", flush=True)
     while True:
         try:
             queue.recover_expired()

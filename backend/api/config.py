@@ -7,6 +7,7 @@
 
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -45,6 +46,7 @@ class Settings(BaseSettings):
     mysql_unix_socket: str | None = None
     worker_lease_seconds: int = Field(default=90, ge=3)
     worker_poll_seconds: float = Field(default=2, gt=0)
+    translation_mode: Literal["deepl", "fixture"] = "deepl"
     deepl_auth_key: SecretStr = SecretStr("")
     upload_ttl_seconds: int = Field(default=86400, gt=0)
     check_timeout_seconds: int = Field(default=15, gt=0)

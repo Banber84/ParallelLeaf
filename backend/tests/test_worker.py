@@ -16,11 +16,19 @@ import pymupdf
 from defusedxml.ElementTree import fromstring
 from ebooklib import epub
 from filelock import FileLock
+from pydantic import ValidationError
 
+from api.config import Settings
 from worker.exporters import bilingual_body
 from worker.parsers import parse_book
 from worker.pipeline import run_book
-from worker.translation import batches, deepl_translator, pieces, translate_filtered
+from worker.translation import (
+    batches,
+    create_translator,
+    deepl_translator,
+    pieces,
+    translate_filtered,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -207,6 +215,37 @@ class WorkerTests(unittest.TestCase):
             self.run_job()
         with self.assertRaisesRegex(ValueError, "不同的原书"):
             run_book(self.source, self.output, "another-profile", self.translate)
+
+    def test_translation_mode(self):
+        """离线词典、显式模式和 DeepL 启动检查"""
+        with self.assertRaises(ValidationError):
+            Settings(_env_file=None, translation_mode="unknown")
+        with patch("worker.translation.deepl.DeepLClient") as client:
+            for key in ("", "  "):
+                settings = Settings(
+                    _env_file=None, translation_mode="deepl", deepl_auth_key=key
+                )
+                with self.assertRaisesRegex(ValueError, "DEEPL_AUTH_KEY"):
+                    create_translator(settings)
+            offline = Settings(
+                _env_file=None, translation_mode="fixture", deepl_auth_key="unused"
+            )
+            profile, translate = create_translator(offline)
+            source = next(iter(self.mapping))
+            self.check("样书模式使用内置词典", translate([source]), [self.mapping[source]])
+            self.assertTrue(profile.startswith("fixture-v1:"))
+            custom = self.root / "custom.json"
+            custom.write_text('{"Hello": "你好"}', encoding="utf-8")
+            online = Settings(
+                _env_file=None, translation_mode="deepl", deepl_auth_key="mock"
+            )
+            custom_profile, translate = create_translator(online, custom)
+            self.check("显式词典优先", translate(["Hello"]), ["你好"])
+            self.assertNotEqual(profile, custom_profile)
+            self.check("离线或缺少密钥时不创建客户端", client.call_count, 0)
+            profile, _ = create_translator(online)
+            self.check("保留已有 DeepL 检查点标识", profile, "deepl:EN:ZH-HANS:v1")
+            client.assert_called_once_with("mock", max_retries=2, timeout_s=20)
 
     def test_long_paragraph_and_deepl(self):
         """超长原段拆分、字节预算和 DeepL 语言映射"""

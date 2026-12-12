@@ -1,6 +1,6 @@
 # 单机 Docker Compose 部署
 
-本指南适用于安装了 Docker Engine 和 Compose v2 插件的单机环境。所有命令在仓库根目录执行。首次构建需要联网拉取镜像和锁文件中的依赖。根目录 `.env` 中的 `DEEPL_AUTH_KEY` 留空时，Worker 使用《The Harbor Notebook》的固定译文，适合先验证上传、预览和下载。
+本指南适用于安装了 Docker Engine 和 Compose v2 插件的单机环境。所有命令在仓库根目录执行。首次构建需要联网拉取镜像和锁文件中的依赖。根目录的配置示例使用 `TRANSLATION_MODE=fixture`，通过《The Harbor Notebook》的固定译文验证上传、预览和下载。
 
 ## 首次启动
 
@@ -29,7 +29,9 @@
 
 ## 翻译其他电子书
 
-在根目录 `.env` 填写有效的 `DEEPL_AUTH_KEY`，并确保 Worker 可访问 DeepL。密钥只传给 Worker。整套服务已运行时，使用以下命令更新 Worker。清空密钥后再次更新即可切回样书模式。
+在根目录 `.env` 设置 `TRANSLATION_MODE=deepl` 和有效的 `DEEPL_AUTH_KEY`，并确保 Worker 可访问 DeepL。密钥只传给 Worker。整套服务已运行时，使用以下命令更新 Worker。切回样书模式时改为 `TRANSLATION_MODE=fixture` 并再次更新。
+
+升级时，未设置 `TRANSLATION_MODE` 的旧部署默认使用 DeepL。密钥为空时 Worker 在认领任务前退出。原先留空密钥进行离线验收的环境需要显式设置 `TRANSLATION_MODE=fixture`。使用 `docker compose logs --tail=20 worker` 确认启动模式。
 
 ```bash
 docker compose config --quiet
@@ -65,6 +67,6 @@ docker compose up -d --no-deps worker
    构建默认面向 `linux/amd64`。ARM64 主机在仓库级 Actions Variables 中设置 `STAGING_PLATFORM=linux/arm64`。如果主机只能从局域网访问，在局域网内为此部署作业配置专用的自托管 runner，并在仓库级变量 `STAGING_DEPLOY_RUNNER` 指定其标签。该 runner 需能使用 Docker、Bash、tar、gzip、SSH 客户端和 GitHub CLI，也需能访问构建所用的镜像仓库和依赖源。
 3. 推送或合入一项改动到 `develop`，在 GitHub Actions 查看 CI 和 Deploy staging。Runner 用提交 SHA 标记两个应用镜像，并将压缩镜像保存为保留一天的 Actions 产物。工作流先检查测试主机上已加载 MySQL 镜像，再下载和导入应用镜像并执行 Compose 更新。
 
-[测试环境 Compose 配置](../compose.staging.yaml)使用独立项目名 `parallelleaf-staging` 和相应的数据卷，并关闭 MySQL 的宿主机端口映射。Worker 每次部署都读取服务器部署目录下的 `.env`。填有 `DEEPL_AUTH_KEY` 时使用 DeepL，留空时使用样书固定译文。
+[测试环境 Compose 配置](../compose.staging.yaml)使用独立项目名 `parallelleaf-staging` 和相应的数据卷，并关闭 MySQL 的宿主机端口映射。每次部署从服务器部署目录下的 `.env` 读取 `TRANSLATION_MODE` 和 `DEEPL_AUTH_KEY`，模式选择与单机部署一致。
 
-每次部署通过 Web 入口注册新验收账号、创建一条样书任务，并验证双语预览和两个下载文件。配置 DeepL 时，这次验收也会调用实际翻译接口。验收记录保存在测试数据库，成功部署的提交 SHA 记录在服务器部署目录的 `.deployed-sha`。启动或验收失败时，Actions 输出 Compose 状态和服务日志，数据库迁移后的回退仍需按上节的兼容性和备份要求处理。
+每次部署通过 Web 入口注册新验收账号、创建一条样书任务，并验证双语预览和两个下载文件。使用 `deepl` 模式时，这次验收也会调用实际翻译接口。验收记录保存在测试数据库，成功部署的提交 SHA 记录在服务器部署目录的 `.deployed-sha`。启动或验收失败时，Actions 输出 Compose 状态和服务日志，数据库迁移后的回退仍需按上节的兼容性和备份要求处理。

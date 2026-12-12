@@ -30,7 +30,7 @@ FastAPI 将账号、会话、预检记录和个人任务保存在 MySQL 8.4。�
    uv run --locked uvicorn api.main:app --host 127.0.0.1 --port 8000
    ```
 
-4. 打开第二个终端，进入同一个 `backend/` 目录。以下命令持续处理数据库任务，使用仓库样书的固定译文，适合离线验收。处理其他英文原书时配置 `DEEPL_AUTH_KEY`，省略 `--translations`。加 `--once` 可只扫描一次并最多处理一本书。
+4. 打开第二个终端，进入同一个 `backend/` 目录。以下命令持续处理数据库任务，使用仓库样书的固定译文，适合离线验收。处理其他英文原书时设置 `TRANSLATION_MODE=deepl` 和 `DEEPL_AUTH_KEY`，省略 `--translations`。加 `--once` 可只扫描一次并最多处理一本书。
 
    ```bash
    uv run --locked python -m worker.database_worker --translations tests/fixtures/harbor-zh.json
@@ -69,7 +69,8 @@ uv run --locked python -m worker tests/fixtures/harbor.txt \
 
 成功后，任务目录中的 `book.epub` 按章组织正文并提供目录。英文与译文按段分组，短段尽量同页。支持网格布局的阅读器在栏宽充足时左右对照，窄屏或放大字号后上下对照。`book.pdf` 采用横向 A4 排版，每组段落左侧为英文、右侧为中文。`job.json` 记录原书 SHA-256、翻译配置标记、有序章段、译文、进度、状态和成品摘要。任务目录包含原书内容，按私有运行数据保存。
 
-- **实际翻译**。在服务环境或本地 `.env` 中设置 `DEEPL_AUTH_KEY`，省略 `--translations` 并为首次真实翻译指定新的空任务目录。Worker 通过 DeepL 官方 SDK 调用 `EN` 到 `ZH-HANS` 的文本翻译，每批最多 50 项，并为序列化请求设置 100 KiB 的文本预算。SDK 配置 20 秒超时和最多 2 次重试，额度用尽后结束本次执行。
+- **模式选择**。数据库和本地 Worker 都优先使用 `--translations` 指定的词典。省略该参数时，`TRANSLATION_MODE=fixture` 使用内置样书词典，`TRANSLATION_MODE=deepl` 使用实际翻译服务。未设置模式时默认使用 `deepl`，密钥为空时在认领任务前退出。
+- **实际翻译**。在服务环境或 `backend/.env` 中设置 `DEEPL_AUTH_KEY`，选用 `deepl` 模式并为首次真实翻译指定新的空任务目录。Worker 通过 DeepL 官方 SDK 调用 `EN` 到 `ZH-HANS` 的文本翻译，每批最多 50 项，并为序列化请求设置 100 KiB 的文本预算。SDK 配置 20 秒超时和最多 2 次重试，额度用尽后结束本次执行。
 - **正文解析**。TXT 接受 UTF-8 BOM 和空行分段，独立的 `Chapter 1 — 标题` 等章标题会开启新章。EPUB 按 `spine` 读取 XHTML 正文并识别标题。PDF 支持有文字层的简单单栏版式，根据文字块、页面边缘和跨页行文恢复顺序。没有可识别章标题时按一章处理。
 - **任务续跑**。重新执行同一条命令即可恢复。Worker 校验原书和翻译配置，每批成功后原子更新本地检查点，同一任务中相同原文片段复用译文。成品经校验后独立发布，重新运行会按摘要复用已有成品。一个任务目录在同一时刻由一个进程写入。远端已经受理、本地检查点尚未保存的批次，意外中断后可能再次请求。
 - **回归验证**。运行 `uv run --locked python run_tests.py --worker`，表格报告保存在仓库根目录下的 `_extra/test-reports/worker.md`。测试覆盖三格式英文输入、长段跨页、DeepL 调用参数、翻译中断和部分成品恢复。实际服务连通性需用已开通的 DeepL 密钥单独验证。

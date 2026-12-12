@@ -5,17 +5,22 @@
 
 """将英文段落组成有界批次，通过 DeepL 或离线样书词典取得译文。"""
 
+import hashlib
 import json
 import unicodedata
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from itertools import groupby
+from pathlib import Path
 
 import deepl
+
+from api.config import Settings
 
 # 给语言参数、JSON 转义和 SDK 添加的字段留出空间。
 MAX_BATCH_BYTES = 100 * 1024
 MAX_BATCH_ITEMS = 50
 MAX_PIECE_CHARS = 6000
+SAMPLE_TRANSLATIONS = Path(__file__).resolve().parents[1] / "tests/fixtures/harbor-zh.json"
 
 
 class TranslationError(ValueError):
@@ -99,8 +104,11 @@ def translate_filtered(texts, translate):
 
 def deepl_translator(key: str):
     """创建服务端 DeepL 调用，网络重试和超时由 SDK 统一控制。"""
+    key = key.strip()
     if not key:
-        raise ValueError("请设置 DEEPL_AUTH_KEY，或使用 --translations 运行离线样书。")
+        raise ValueError(
+            "DeepL 模式需要 DEEPL_AUTH_KEY，离线验收请设置 TRANSLATION_MODE=fixture。"
+        )
     client = deepl.DeepLClient(key, max_retries=2, timeout_s=20)
 
     def translate(texts):
@@ -143,3 +151,15 @@ def fixture_translator(raw: bytes):
             raise ValueError("离线词典缺少当前段落的译文。") from exc
 
     return translate
+
+
+def create_translator(
+    settings: Settings, translations: Path | None = None
+) -> tuple[str, Callable[[list[str]], list[str]]]:
+    """返回检查点使用的配置标识和翻译函数，命令行词典优先。"""
+    if translations is None and settings.translation_mode == "deepl":
+        return "deepl:EN:ZH-HANS:v1", deepl_translator(
+            settings.deepl_auth_key.get_secret_value()
+        )
+    raw = (translations or SAMPLE_TRANSLATIONS).read_bytes()
+    return "fixture-v1:" + hashlib.sha256(raw).hexdigest(), fixture_translator(raw)
