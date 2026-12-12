@@ -168,6 +168,20 @@ it('预览还在加载时切到设置，取消等待并移除原任务画面', a
   expect(flights).toHaveLength(1)
 })
 
+it('新建页的钢笔进场动画不覆盖 SVG 定位，结束后释放笔身变换', async () => {
+  const router = await openShelf()
+  const play = vi.spyOn(Element.prototype, 'animate')
+  await router.push('/jobs/new')
+  await flushPromises()
+  const pen = document.querySelector<SVGGElement>('.draft-art .pen')!
+  const body = pen.querySelector('.pen-body')
+  expect(pen.getAttribute('transform')).toContain('translate(406 168) rotate(43)')
+  expect(play.mock.contexts).not.toContain(pen)
+  const index = play.mock.contexts.indexOf(body!)
+  expect(index).toBeGreaterThanOrEqual(0)
+  expect(play.mock.calls[index][1]).toMatchObject({ fill: 'backwards' })
+})
+
 it('空叶展开后创建任务，笔尖落地才开始写，返回时飞回空叶出发的枝条', async () => {
   const router = await openShelf(true, false, true)
   const created: jobs.Job = {

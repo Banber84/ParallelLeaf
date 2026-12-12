@@ -75,7 +75,7 @@ const pen = computed(() => {
     </g>
     <Transition name="lift">
       <g v-if="!complete" class="pen" :transform="pen">
-        <g :fill="`url(#${id}-brass)`" stroke="#74552c" stroke-width=".85">
+        <g class="pen-body" :fill="`url(#${id}-brass)`" stroke="#74552c" stroke-width=".85">
           <path d="M0 0L-11-25L-6-35H6L11-25Z" />
           <path d="M0 0V-18" stroke="#635030" stroke-width="1.5" /><circle cy="-18" r="1.9" fill="#173a31" />
           <path :fill="`url(#${id}-barrel)`" stroke="#164738"
@@ -109,7 +109,7 @@ const pen = computed(() => {
 }
 .pen { filter: drop-shadow(3px 5px 3px #163a3029); }
 @media (prefers-reduced-motion: no-preference) {
-  .active .pen > g { animation: poise 2.4s ease-in-out infinite alternate; }
+  .active .pen-body { animation: poise 2.4s ease-in-out infinite alternate; }
   .lift-leave-active { transition: opacity .25s, translate .28s ease-out; }
   .lift-leave-to { opacity: 0; translate: 24px -32px; }
   .check { animation: finish .3s ease-out .08s both; }

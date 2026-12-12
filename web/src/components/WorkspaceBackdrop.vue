@@ -40,8 +40,8 @@ function isEntering(jobId: string) {
   return created.value === jobId && carrying.value === jobId
 }
 
-function play(el: Element, frames: Keyframe[], duration: number, delay = 0) {
-  const effect = el.animate(frames, { duration, delay, fill: 'both', easing: 'cubic-bezier(.32,.04,.22,1)' })
+function play(el: Element, frames: Keyframe[], duration: number, delay = 0, fill: FillMode = 'both') {
+  const effect = el.animate(frames, { duration, delay, fill, easing: 'cubic-bezier(.32,.04,.22,1)' })
   effects.push(effect)
   return effect
 }
@@ -87,11 +87,13 @@ function unfold() {
   const source = twig()
   if (!draft || !source) return
   fly(draft.leaf, source, true)
-  play(draft.pen, [
-    { opacity: 0, transform: 'translate(540px,220px) rotate(66deg) scale(.8)' },
-    { opacity: 1, transform: 'translate(398px,156px) rotate(39deg) scale(1.23)' },
-    { opacity: 1, transform: getComputedStyle(draft.pen).transform },
-  ], 660, 500)
+  // WebKit 可能把 SVG 的 transform 属性读成 none。外层始终定位笔尖，内层只做相对位移。
+  const body = draft.pen.querySelector('.pen-body')
+  if (body) play(body, [
+    { opacity: 0, transform: 'translate(112px,-45px) rotate(23deg) scale(.67)' },
+    { opacity: 1, transform: 'translate(-12px,-3px) rotate(-4deg) scale(1.034)' },
+    { opacity: 1, transform: 'none' },
+  ], 660, 500, 'backwards')
 }
 
 // 创建响应只提供任务编号，等详情实际挂载后再确定笔尖应落在空白处还是已有笔迹末端。
@@ -180,7 +182,7 @@ onScopeDispose(() => {
 .draft-art.carrying { z-index: 3; }
 .draft-art svg { width: 100%; }
 @media (prefers-reduced-motion: no-preference) {
-  .preparing :deep(.pen > g) { animation: ready .52s ease-in-out infinite alternate; }
+  .preparing :deep(.pen-body) { animation: ready .52s ease-in-out infinite alternate; }
 }
 @keyframes ready { to { transform: translateY(-10px) rotate(-5deg); } }
 </style>
