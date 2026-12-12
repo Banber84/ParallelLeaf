@@ -8,17 +8,27 @@
 
 import argparse
 import io
+import os
 import platform
+import re
 import sys
 import unittest
 from datetime import datetime
 from pathlib import Path
 from time import perf_counter
 
+from pydantic_settings import SettingsError
 from tabulate import tabulate
+
+from api.config import Settings
 
 BACKEND_DIR = Path(__file__).resolve().parent
 REPORT_PATH = BACKEND_DIR.parent / "_extra" / "test-reports" / "api-contract.md"
+SECRET_FIELDS = ("MYSQL_PASSWORD", "MYSQL_ROOT_PASSWORD", "DEEPL_AUTH_KEY")
+SENSITIVE_LINE = re.compile(
+    rf"""(\b(?:{'|'.join(SECRET_FIELDS)}|input_value)\b['"]?[ \t]*[:=][ \t]*).+""",
+    re.IGNORECASE,
+)
 
 
 class ReportResult(unittest.TextTestResult):
@@ -48,8 +58,27 @@ def _cell(value):
     return str(value).replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ")
 
 
+def _redact_report(report: str) -> str:
+    """清除配置异常、检查点和日志中的数据库密码与翻译密钥。"""
+    report = SENSITIVE_LINE.sub(r"\1[已隐藏]", report)
+    secrets = {os.environ.get(name) for name in SECRET_FIELDS}
+    try:
+        settings = Settings()
+    except (OSError, SettingsError, ValueError):
+        # 配置无效时仍需输出原始失败原因，避免再次触发同一个异常。
+        pass
+    else:
+        secrets.add(settings.mysql_password.get_secret_value())
+        secrets.add(settings.deepl_auth_key.get_secret_value())
+    for secret in sorted(filter(None, secrets), key=len, reverse=True):
+        for value in (secret, _cell(secret), repr(secret)[1:-1]):
+            report = report.replace(value, "[已隐藏]")
+    return report
+
+
 def publish_report(path: Path, report: str) -> None:
-    """将本次结果写入 Markdown 并输出到终端。"""
+    """将脱敏后的同一份报告写入 Markdown 并输出到终端。"""
+    report = _redact_report(report)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(report, encoding="utf-8")
     print(report, end="")

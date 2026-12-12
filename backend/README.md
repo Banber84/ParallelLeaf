@@ -82,7 +82,7 @@ uv run --locked python -m worker tests/fixtures/harbor.txt \
 uv run --locked python run_tests.py
 ```
 
-每次运行都会更新仓库根目录下的 `_extra/test-reports/api-contract.md`，可作为课程报告的测试材料。失败报告附带 unittest 的断言差异或异常堆栈，命令返回非零退出码。需要查看原生逐用例输出时，运行 `uv run --locked python -m unittest discover -s tests -v`。测试使用临时目录保存原书，接口契约见[架构详细设计](../docs/ARCHITECTURE.md)。
+每次运行都会更新仓库根目录下的 `_extra/test-reports/api-contract.md`，可作为课程报告的测试材料。失败报告附带 unittest 的断言差异或异常堆栈，命令返回非零退出码。`run_tests.py` 在写入报告和打印到终端前会隐藏数据库密码、DeepL 密钥和校验异常的输入值。需要查看原生逐用例输出时，运行 `uv run --locked python -m unittest discover -s tests -v`。测试使用临时目录保存原书，接口契约见[架构详细设计](../docs/ARCHITECTURE.md)。
 
 在 Python 3.12 下实测，12 个请求并发确认同一上传时，1 个返回 `202`，11 个返回 `200`，任务 ID 相同。带 BOM 的 TXT、首张空白页后有文字的 PDF 和样书 EPUB 均成功保存，保存后的字节与输入一致。非法 UTF-8、缺失阅读顺序文件的 EPUB、无文字或需要密码的 PDF 均在上传阶段返回 `422`。超出展开预算、预检超时和模拟登记失败后，临时目录中均没有残留原书。
 

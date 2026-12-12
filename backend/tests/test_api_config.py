@@ -5,9 +5,10 @@
 
 """验证后端配置与部署配置之间的隔离。"""
 
+import io
 import os
 import unittest
-from contextlib import chdir
+from contextlib import chdir, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -15,6 +16,7 @@ from unittest.mock import patch
 from pydantic import ValidationError
 
 from api.config import Settings
+from run_tests import run_report
 
 
 class ConfigurationTests(unittest.TestCase):
@@ -56,3 +58,30 @@ class ConfigurationTests(unittest.TestCase):
         message = str(error.exception)
         self.check("异常保留字段名", "mysql_root_password" in message.lower(), True)
         self.check("异常隐藏输入值", "example-sensitive-value" in message, False)
+
+    def test_report_redaction(self):
+        """失败报告和终端保留错误原因并隐藏凭据"""
+        values = {"MYSQL_PASSWORD": "db|test-pwd", "DEEPL_AUTH_KEY": "test-api-key"}
+
+        def failing_check():
+            raise RuntimeError(
+                f"模拟连接失败 {values['DEEPL_AUTH_KEY']}\n"
+                "MYSQL_ROOT_PASSWORD=root-example\n"
+                "配置无效 [input_value='input-example', input_type=str]"
+            )
+
+        case = unittest.FunctionTestCase(failing_check)
+        case.checks = [("模拟连接", "成功", values["MYSQL_PASSWORD"])]
+        output = io.StringIO()
+        with TemporaryDirectory() as directory, patch.dict(os.environ, values):
+            path = Path(directory) / "test.md"
+            with redirect_stdout(output):
+                code = run_report(unittest.TestSuite([case]), path)
+            report = path.read_text(encoding="utf-8")
+        self.check("保留非零退出码", code, 1)
+        self.check("终端与报告内容相同", output.getvalue().startswith(report), True)
+        for label, content in (("报告", report), ("终端", output.getvalue())):
+            self.check(f"{label}保留失败原因", "模拟连接失败" in content, True)
+            for value in ("test-api-key", "test-pwd", "root-example", "input-example"):
+                self.assertNotIn(value, content)
+            self.check(f"{label}标记已隐藏的值", content.count("[已隐藏]") >= 4, True)
