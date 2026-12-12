@@ -192,9 +192,9 @@ function historyPage() {
     render();
   };
 }
-function reader() {
+function reader(previewLink) {
   const [en, zh, pairs] = chapters[selectedChapter];
-  return `<h2>双语预览</h2>
+  return `<div class="reader-heading"><h2>双语预览</h2>${previewLink}</div>
     <div class="language-options">
       <label><input type="checkbox" id="english" ${showEnglish ? "checked" : ""} ${showChinese ? "" : "disabled"}>显示英文</label>
       <label><input type="checkbox" id="chinese" ${showChinese ? "checked" : ""} ${showEnglish ? "" : "disabled"}>显示中文</label>
@@ -216,7 +216,7 @@ function previewPage(id, fromHistory) {
     ${ready ? '<article class="reader"></article>' : '<p role="status">此任务尚无可读成品。</p>'}`;
   if (ready) mountReader(id);
 }
-function mountReader(id) {
+function mountReader(id, previewLink = "") {
   const key = "reading." + JSON.stringify([session, id]);
   const saved = read(key, {});
   selectedChapter = Number.isInteger(saved.chapter) && chapters[saved.chapter] ? saved.chapter : 0;
@@ -226,13 +226,13 @@ function mountReader(id) {
     save(key, { chapter: selectedChapter, language: !showEnglish ? "zh" : !showChinese ? "en" : "both" });
   }
   const preview = app.querySelector(".reader");
-  preview.innerHTML = reader();
+  preview.innerHTML = reader(previewLink);
   preview.onclick = event => {
     const button = event.target.closest("[data-chapter]");
     if (!button) return;
     selectedChapter = Number(button.dataset.chapter);
     remember();
-    preview.innerHTML = reader();
+    preview.innerHTML = reader(previewLink);
     app.querySelector(".chapter-title").focus();
   };
   preview.onchange = event => {
@@ -240,7 +240,7 @@ function mountReader(id) {
     if (control.id === "english") showEnglish = control.checked;
     else showChinese = control.checked;
     remember();
-    preview.innerHTML = reader();
+    preview.innerHTML = reader(previewLink);
     document.getElementById(control.id).focus();
   };
 }
@@ -251,8 +251,8 @@ function detail(id) {
   const p = progress(job);
   const completed = p.state === "成功";
   const failed = p.state === "失败";
-  app.innerHTML = `<a href="#history">我的翻译</a><h1 style="margin-top:18px">${escapeText(job.name)}</h1><p class="meta">英语 → 中文 · 任务 ID <small>${job.id}</small></p><section class="card"><span class="pill ${failed ? "failed" : ""}">${p.state}</span><h2 style="margin-top:16px">${p.phase}</h2>${p.count !== undefined ? `<label for="progress">已完成 ${p.count} / 9 段翻译</label><progress id="progress" class="bar" value="${p.count}" max="9"></progress>` : ""}${completed ? `<div class="actions"><a class="btn primary" href="#preview/${job.id}">阅读预览</a><a download class="btn" href="samples/harbor.epub">下载 EPUB</a><a download class="btn" href="samples/harbor.pdf">下载 PDF</a></div>` : failed ? job.scenario === "scan" ? '<a class="btn" href="#new">更换文件</a>' : '<button id="retry">重试原任务</button>' : '<p class="sub">可以关闭此页，稍后从“我的翻译”查看进度。</p>'}</section>${completed ? '<article class="reader"></article>' : ""}`;
-  if (completed) mountReader(id);
+  app.innerHTML = `<a href="#history">我的翻译</a><h1 style="margin-top:18px">${escapeText(job.name)}</h1><p class="meta">英语 → 中文 · 任务 ID <small>${job.id}</small></p><section class="card"><span class="pill ${failed ? "failed" : ""}">${p.state}</span><h2 style="margin-top:16px">${p.phase}</h2>${p.count !== undefined ? `<label for="progress">已完成 ${p.count} / 9 段翻译</label><progress id="progress" class="bar" value="${p.count}" max="9"></progress>` : ""}${completed ? `<div class="actions"><a download class="btn" href="samples/harbor.epub">下载 EPUB</a><a download class="btn" href="samples/harbor.pdf">下载 PDF</a></div>` : failed ? job.scenario === "scan" ? '<a class="btn" href="#new">更换文件</a>' : '<button id="retry">重试原任务</button>' : '<p class="sub">可以关闭此页，稍后从“我的翻译”查看进度。</p>'}</section>${completed ? '<article class="reader"></article>' : ""}`;
+  if (completed) mountReader(id, `<a class="btn primary" href="#preview/${job.id}">阅读预览</a>`);
   if (completed && location.protocol === "file:") {
     for (const link of app.querySelectorAll("a[download]")) {
       const filename = link.getAttribute("href").split("/").pop();

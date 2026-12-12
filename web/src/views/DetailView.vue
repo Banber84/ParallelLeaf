@@ -59,14 +59,15 @@ async function save(format: Format) {
       <p class="meta">{{ t('英语 → 中文') }} <span>{{ t('任务 ID') }} · {{ job.jobId }}</span></p></header>
     <template v-if="job.status === 'succeeded'">
       <div class="downloads">
-        <RouterLink class="primary" :to="'/jobs/' + jobId + '/preview'"><BookOpen :size="17" />{{ t('阅读预览') }}</RouterLink>
         <div v-for="format in job.formats" :key="format">
         <button :disabled="downloading[format]" @click="save(format)">
           <Download :size="17" />{{ downloading[format] ? t('下载中…') : t('下载') + ' ' + format.toUpperCase() }}
         </button>
         <p v-if="fileErrors[format]" class="error" role="alert">{{ fileErrors[format] }}</p>
       </div></div>
-      <BilingualPreview :job-id="jobId" />
+      <BilingualPreview :job-id="jobId">
+        <RouterLink class="primary" :to="'/jobs/' + jobId + '/preview'"><BookOpen :size="17" />{{ t('阅读预览') }}</RouterLink>
+      </BilingualPreview>
     </template>
     <section v-else class="progress-panel panel">
       <h2 aria-live="polite">{{ stage }}</h2>

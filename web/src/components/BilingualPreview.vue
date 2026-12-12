@@ -88,6 +88,7 @@ onScopeDispose(() => request?.abort())
         <label><input v-model="showEnglish" type="checkbox" :disabled="!showChinese">{{ t('显示英文') }}</label>
         <label><input v-model="showChinese" type="checkbox" :disabled="!showEnglish">{{ t('显示中文') }}</label>
       </div>
+      <slot />
     </div>
     <nav v-if="data" class="reader-chapters" :aria-label="t('章节')">
       <template v-for="item in chapterLinks" :key="item.key">

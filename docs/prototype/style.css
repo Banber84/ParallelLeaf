@@ -200,3 +200,6 @@
 .workspace.reading-room { display: block; }
 .reading-room .rail { display: none; }
 .reading-room .reading-title { margin-top: 20px; }
+
+.reader-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+.reader-heading h2 { margin: 0; }
