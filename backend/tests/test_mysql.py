@@ -2,6 +2,7 @@
 # -*- coding:utf-8 -*-
 
 # @contributor QiHao
+# @contributor Banber84
 
 """使用临时 MySQL 库、独立 HTTP 服务进程与 Worker 验证持久化契约。"""
 
@@ -20,6 +21,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
+import deepl
 import httpx
 import pymupdf
 from defusedxml.ElementTree import fromstring
@@ -33,7 +35,12 @@ from worker import queue
 from worker.database_worker import run_claim
 from worker.maintenance import expire_uploads, orphans
 from worker.parsers import Chapter, parse_book
-from worker.translation import TranslationError, pieces
+from worker.translation import (
+    TranslationError,
+    deepl_translator,
+    fixture_translator,
+    pieces,
+)
 
 BACKEND = Path(__file__).resolve().parents[1]
 
@@ -353,6 +360,40 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(
             self.client.get(path + "/download?format=epub").content, epub.read_bytes()
         )
+
+    def test_translation_failure_recovery(self):
+        """鉴权、额度及离线词典错误可区分，修复后手动续跑原任务。"""
+        job_id = self.create(self.upload("harbor.txt", self.txt)).json()["job_id"]
+        path = f"jobs/{job_id}"
+        with patch("worker.translation.deepl.DeepLClient") as client:
+            online = deepl_translator("mock")
+            client.return_value.translate_text.side_effect = [
+                deepl.AuthorizationException("sensitive-detail"),
+                deepl.QuotaExceededException("sensitive-detail"),
+            ]
+            for translate, code, hint in [
+                (online, "TRANSLATION_AUTH_FAILED", "密钥"),
+                (online, "TRANSLATION_QUOTA_EXCEEDED", "额度"),
+                (fixture_translator(b"{}"), "FIXTURE_TRANSLATION_MISSING", "离线词典"),
+            ]:
+                with self.assertLogs("worker.database_worker", "ERROR") as log:
+                    run_claim(queue.claim_next(), translate)
+                self.assertIn(code, log.output[0])
+                self.assertNotIn("sensitive-detail", "".join(log.output))
+                detail = self.client.get(path).json()
+                self.assertEqual(detail["status"], "failed")
+                error = detail["error"]
+                self.assertEqual(error["code"], code)
+                self.assertIn(hint, error["message"])
+                self.assertNotIn("sensitive-detail", error["message"])
+                self.assertTrue(error["retryable"])
+                self.assertIsNone(queue.claim_next())
+                retry = self.client.post(path + "/retry")
+                self.assertEqual(retry.status_code, 202)
+                self.assertEqual(retry.json()["job_id"], job_id)
+            self.assertEqual(client.return_value.translate_text.call_count, 2)
+        self.process_once()
+        self.assertEqual(self.client.get(path).json()["status"], "succeeded")
 
     def test_split_paragraph_and_renewal(self):
         """慢批次运行期间续租，跨批失败的长段仅在重组完整后计入进度。"""

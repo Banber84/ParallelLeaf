@@ -173,7 +173,11 @@ def run_claim(claim, translate):
         # 下次扫描依据数据库中的实际提交结果恢复。
         raise
     except Exception as exc:
-        logger.exception("任务 %s 在 %s 阶段失败", claim.id, stage)
+        if isinstance(exc, TranslationError):
+            # 只记录稳定错误码，服务商返回的原始异常可能包含请求内容。
+            logger.error("任务 %s 在 %s 阶段失败，错误码 %s", claim.id, stage, exc.code)
+        else:
+            logger.exception("任务 %s 在 %s 阶段失败", claim.id, stage)
         if stage == "parsing" and isinstance(exc, OSError):
             code = "WORKER_INTERRUPTED"
         elif isinstance(exc, TranslationError):

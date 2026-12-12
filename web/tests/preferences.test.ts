@@ -34,3 +34,18 @@ it('无法识别的偏好回退到浅色中文', async () => {
   expect(theme.value).toBe('light')
   expect(locale.value).toBe('zh-CN')
 })
+
+it('按语言提示翻译鉴权、额度和离线词典的处理方法', async () => {
+  const { locale } = await import('../src/composables/usePreferences')
+  const { serviceMessage } = await import('../src/i18n/errors')
+  for (const [code, hint] of [
+    ['TRANSLATION_AUTH_FAILED', 'credentials'],
+    ['TRANSLATION_QUOTA_EXCEEDED', 'quota'],
+    ['FIXTURE_TRANSLATION_MISSING', 'offline dictionary'],
+  ]) {
+    locale.value = 'en'
+    expect(serviceMessage(code, '中文提示')).toContain(hint)
+    locale.value = 'zh-CN'
+    expect(serviceMessage(code, '中文提示')).toBe('中文提示')
+  }
+})

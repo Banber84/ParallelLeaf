@@ -13,6 +13,7 @@ from itertools import groupby
 from pathlib import Path
 
 import deepl
+from requests.exceptions import Timeout as RequestTimeout
 
 from api.config import Settings
 
@@ -118,17 +119,26 @@ def deepl_translator(key: str):
             )
         except deepl.QuotaExceededException as exc:
             raise TranslationError(
-                "TRANSLATION_UNAVAILABLE", "DeepL 字符额度已用尽，可在额度可用后续跑。"
+                "TRANSLATION_QUOTA_EXCEEDED", "DeepL 字符额度已用尽，额度恢复后可续跑。"
             ) from exc
         except deepl.AuthorizationException as exc:
             raise TranslationError(
-                "TRANSLATION_UNAVAILABLE", "DeepL 密钥无效或无权访问。"
+                "TRANSLATION_AUTH_FAILED", "DeepL 密钥无效或无权访问。"
             ) from exc
         except deepl.TooManyRequestsException as exc:
             raise TranslationError(
                 "TRANSLATION_RATE_LIMITED", "DeepL 请求限流，稍后可续跑。"
             ) from exc
+        except (TimeoutError, RequestTimeout) as exc:
+            raise TranslationError("TRANSLATION_TIMEOUT", "DeepL 翻译超时。") from exc
         except deepl.DeepLException as exc:
+            # SDK 将连接和读取超时包装为 ConnectionException。
+            if exc.http_status_code in (408, 504) or isinstance(
+                exc.__cause__, (TimeoutError, RequestTimeout)
+            ):
+                raise TranslationError(
+                    "TRANSLATION_TIMEOUT", "DeepL 翻译超时。"
+                ) from exc
             raise TranslationError(
                 "TRANSLATION_UNAVAILABLE",
                 f"DeepL 翻译失败（{type(exc).__name__}），已完成批次可复用。",
@@ -147,8 +157,11 @@ def fixture_translator(raw: bytes):
     def translate(texts):
         try:
             return [entries[text] for text in texts]
-        except KeyError as exc:
-            raise ValueError("离线词典缺少当前段落的译文。") from exc
+        except KeyError:
+            # KeyError 包含原文，避免将正文写入异常日志。
+            raise TranslationError(
+                "FIXTURE_TRANSLATION_MISSING", "离线词典缺少当前段落的译文。"
+            ) from None
 
     return translate
 

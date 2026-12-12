@@ -356,7 +356,12 @@ erDiagram
 | 成品已登记但存储暂不可读 | `503` | `ARTIFACT_UNAVAILABLE`。记录缺失或读失败，页面提示稍后再试。 |
 | 完整解析后发现正文为空或结构无法读取 | `failed`，不可重试 | `EMPTY_BOOK` 或 `INVALID_SOURCE_FILE`。提示更换文件。 |
 | 翻译超时、限流或暂时不可用 | `failed`，可重试 | `TRANSLATION_TIMEOUT`、`TRANSLATION_RATE_LIMITED` 或 `TRANSLATION_UNAVAILABLE`。服务端先做有限次尝试，再允许从原任务续跑。 |
+| 翻译鉴权失败 | `failed`，修复后可重试 | `TRANSLATION_AUTH_FAILED`。请管理员检查密钥与权限并更新 Worker。 |
+| 翻译额度用尽 | `failed`，额度恢复后可重试 | `TRANSLATION_QUOTA_EXCEEDED`。等待可用额度恢复。 |
+| 离线词典缺少译文 | `failed`，调整后可重试 | `FIXTURE_TRANSLATION_MISSING`。请管理员补充离线词典或切换翻译模式。 |
 | 成品生成失败或 Worker 中断 | `failed`，可重试 | `EXPORT_FAILED` 或 `WORKER_INTERRUPTED`。从已保存的段落和成品恢复。 |
+
+任务详情中的 `error.retryable` 表示允许用户手动续跑原任务。鉴权、额度和离线词典问题会直接结束当前执行，Worker 不会自动重新提交。用户根据提示等待条件恢复后再重试，可复用原任务已经保存的段落。
 
 ## 联调与验收
 

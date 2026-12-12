@@ -12,20 +12,24 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
+import deepl
 import pymupdf
 from defusedxml.ElementTree import fromstring
 from ebooklib import epub
 from filelock import FileLock
 from pydantic import ValidationError
+from requests.exceptions import ReadTimeout
 
 from api.config import Settings
 from worker.exporters import bilingual_body
 from worker.parsers import parse_book
 from worker.pipeline import run_book
 from worker.translation import (
+    TranslationError,
     batches,
     create_translator,
     deepl_translator,
+    fixture_translator,
     pieces,
     translate_filtered,
 )
@@ -246,6 +250,32 @@ class WorkerTests(unittest.TestCase):
             profile, _ = create_translator(online)
             self.check("保留已有 DeepL 检查点标识", profile, "deepl:EN:ZH-HANS:v1")
             client.assert_called_once_with("mock", max_retries=2, timeout_s=20)
+
+    def test_translation_errors(self):
+        """服务错误与离线词典缺词分别映射，检查点不保存原始异常"""
+        timeout = deepl.ConnectionException("connection")
+        timeout.__cause__ = ReadTimeout("timeout")
+        cases = [
+            (deepl.AuthorizationException("auth"), "TRANSLATION_AUTH_FAILED"),
+            (deepl.QuotaExceededException("quota"), "TRANSLATION_QUOTA_EXCEEDED"),
+            (deepl.TooManyRequestsException("rate"), "TRANSLATION_RATE_LIMITED"),
+            (timeout, "TRANSLATION_TIMEOUT"),
+            (deepl.DeepLException("gateway", http_status_code=504), "TRANSLATION_TIMEOUT"),
+            (deepl.ConnectionException("connection"), "TRANSLATION_UNAVAILABLE"),
+        ]
+        with patch("worker.translation.deepl.DeepLClient") as client:
+            translate = deepl_translator("mock")
+            for exc, code in cases:
+                with self.subTest(code=code):
+                    client.return_value.translate_text.side_effect = exc
+                    with self.assertRaises(TranslationError) as error:
+                        translate(["Hello"])
+                    self.check(f"模拟 {exc}", error.exception.code, code)
+        with self.assertRaises(TranslationError):
+            self.run_job(fixture_translator(b"{}"))
+        job = json.loads((self.output / "job.json").read_text(encoding="utf-8"))
+        self.check("离线词典缺词", job["failure_code"], "FIXTURE_TRANSLATION_MISSING")
+        self.assertNotIn(next(iter(self.mapping)), job["failure_message"])
 
     def test_long_paragraph_and_deepl(self):
         """超长原段拆分、字节预算和 DeepL 语言映射"""
