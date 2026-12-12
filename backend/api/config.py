@@ -18,7 +18,12 @@ class Settings(BaseSettings):
     所有字段都可用同名环境变量覆盖，生产环境通过部署环境注入真实密钥。
     """
 
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8")
+    # 根目录的 .env 仅供 Compose 使用，后端配置不随启动目录变化。
+    model_config = SettingsConfigDict(
+        env_file=Path(__file__).resolve().parents[1] / ".env",
+        env_file_encoding="utf-8",
+        hide_input_in_errors=True,
+    )
 
     app_name: str = "ParallelLeaf API"
     # 会话 Cookie 参数。生产环境应将 cookie_secure 设为 True。

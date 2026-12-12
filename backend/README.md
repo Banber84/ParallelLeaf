@@ -21,6 +21,8 @@ FastAPI 将账号、会话、预检记录和个人任务保存在 MySQL 8.4。�
    cp -n .env.example .env
    ```
 
+   API、Worker 和测试脚本都从 `backend/.env` 加载本地配置，进程环境变量优先。仓库根目录的 `.env` 只供 Compose 使用。从仓库根目录运行测试也无需复制部署配置。
+
 3. 在 `backend/` 执行迁移并启动 API。迁移命令会打印已应用或已核对的文件名，版本和摘要保存在 `schema_migrations`。初次在空库执行，之后可在有数据的同一库重复运行。原内存版本的账号与任务只存在于原进程中，本地 Worker 的 `job.json` 仍可使用原命令续跑。
 
    ```bash
