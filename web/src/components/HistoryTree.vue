@@ -1,11 +1,5 @@
 <!-- @contributor QiHao -->
-<script setup lang="ts">
-import { computed, shallowReactive, watch } from 'vue'
-import LeafBlade from './LeafBlade.vue'
-
-export type LeafMotion = { jobId: string; phase: 'falling' | 'returning' | 'fading' }
-const props = defineProps<{ count: number; trashed: ReadonlySet<string>; motion?: LeafMotion }>()
-
+<script lang="ts">
 // 每组坐标依次为叶柄根部和叶尖。着色次序交错分布在树冠两侧。
 const leaves = [
   [167, 194, 117, 128], [342, 211, 405, 155], [279, 115, 225, 52],
@@ -34,6 +28,25 @@ const leaves = [
     transform: `rotate(${angle}) scale(${scale})`,
   }
 })
+export const branchCount = leaves.length
+// 地面位置跟随同一份会话书架。返回时保留中间的空位，其他落叶无需重新排列。
+const groundByShelf = new WeakMap<ReadonlyMap<string, number>, Map<string, number>>()
+</script>
+
+<script setup lang="ts">
+import { computed, ref, shallowReactive, watch } from 'vue'
+import LeafBlade from './LeafBlade.vue'
+
+export type LeafMotion = { jobId: string; phase: 'falling' | 'returning' | 'fading' }
+const props = defineProps<{
+  branches: ReadonlyMap<string, number>
+  colored: ReadonlySet<number>
+  highlighted?: number
+  trashed: ReadonlySet<string>
+  motion?: LeafMotion
+  background?: 'tree' | 'draft'
+}>()
+const tree = ref<SVGSVGElement>()
 
 // 先铺开一层，再交错叠放。只回收空位，避免恢复其中一本时其余落叶跟着移动。
 const places = [
@@ -62,8 +75,19 @@ type Drop = {
 const drops = shallowReactive(new Map<string, Drop>())
 const arriving = computed(() => new Set([...drops.values()]
   .filter(drop => drop.phase === 'returning').map(drop => drop.branch)))
-const freeSlots: number[] = []
+const slots = groundByShelf.get(props.branches) ?? new Map<string, number>()
+groundByShelf.set(props.branches, slots)
+for (const id of slots.keys()) if (!props.trashed.has(id)) slots.delete(id)
+const occupied = new Set(slots.values())
 let nextSlot = 0
+function groundSlot(jobId: string) {
+  const saved = slots.get(jobId)
+  if (saved !== undefined) return saved
+  while (occupied.has(nextSlot)) nextSlot++
+  occupied.add(nextSlot)
+  slots.set(jobId, nextSlot)
+  return nextSlot
+}
 
 function position({ x, y }: Pose) {
   return `${x}px ${y}px`
@@ -72,15 +96,15 @@ function tilt({ angle, scale, flat }: Pick<Pose, 'angle' | 'scale' | 'flat'>, sw
   return `translateX(${sway}px) rotate(${angle}deg) scale(${scale}, ${scale * flat})`
 }
 
-// 落地前撤销或飘回时再次移入，从叶片当前的位置和倾角接着飞。
-function inFlight(drop?: Drop) {
-  if (!drop?.element || drop.phase === 'ground') return
-  const svg = drop.element.ownerSVGElement?.getScreenCTM?.()
-  const leaf = drop.element.getScreenCTM?.()
+// 高亮时移入或飞行中撤销，都从叶片当前的位置、缩放和倾角接着飞。
+function currentPose(element?: SVGGElement | null) {
+  if (!element) return
+  const svg = element.ownerSVGElement?.getScreenCTM?.()
+  const leaf = element.getScreenCTM?.()
   if (!svg || !leaf) return
   const { a, b, c, d, e, f } = svg.inverse().multiply(leaf)
   const scale = Math.hypot(a, b)
-  const { color, fill } = getComputedStyle(drop.element)
+  const { color, fill } = getComputedStyle(element)
   return { x: e, y: f, angle: Math.atan2(b, a) * 180 / Math.PI, scale, flat: Math.hypot(c, d) / scale, color, fill }
 }
 
@@ -104,15 +128,18 @@ function flight(top: Pose, bottom: Pose) {
 
 function remove(drop: Drop) {
   drops.delete(drop.jobId)
-  freeSlots.push(drop.slot)
+  slots.delete(drop.jobId)
+  occupied.delete(drop.slot)
+  nextSlot = Math.min(nextSlot, drop.slot)
 }
 function place(jobId: string, phase: Drop['phase']) {
   const previous = drops.get(jobId)
-  const slot = previous?.slot ?? freeSlots.pop() ?? nextSlot++
-  const branch = Math.max(0, props.count - (phase === 'returning' ? 1 : 0)) % leaves.length
+  const slot = groundSlot(jobId)
+  const branch = props.branches.get(jobId) ?? previous?.branch ?? 0
   const bottom = ground(slot)
   const top = leaves[branch].center
-  const current = phase === 'ground' ? undefined : inFlight(previous)
+  const current = phase === 'ground' || previous?.phase === 'ground' ? undefined : currentPose(
+    previous?.element ?? tree.value?.querySelector<SVGGElement>(`.tree-leaf[data-branch="${branch}"] .blade-center`))
   const style: Record<string, string> = { '--to': position(bottom), '--bottom': tilt(bottom) }
   if (phase === 'falling') {
     Object.assign(style, flight(current ?? top, bottom))
@@ -154,7 +181,8 @@ function finish(drop: Drop) {
 <template>
   <!-- 将背景移出页面进场动画的变换坐标系，滚动长列表时仍锚定窗口右下角。 -->
   <Teleport to="body">
-    <svg class="history-tree" viewBox="0 0 520 464" aria-hidden="true" focusable="false">
+    <svg ref="tree" class="history-tree" :data-background="background" viewBox="0 0 520 464"
+      aria-hidden="true" focusable="false">
       <path class="hill" d="M0 464C119 405 221 397 348 409Q445 414 520 391V464Z" />
       <path class="hill" d="M0 464C156 416 370 439 520 369V464Z" />
       <g class="wood">
@@ -182,14 +210,18 @@ function finish(drop: Drop) {
           M319 229Q326 222 327 218 M386 188Q411 174 434 178
           M342 281Q392 282 413 300" />
       </g>
-      <g v-for="(leaf, index) in leaves" :key="index" class="tree-leaf"
-        :class="{ colored: index < count }" :data-tone="leaf.tone"
+      <g v-for="(leaf, index) in leaves" :key="index" class="tree-leaf" :data-branch="index"
+        :class="{ colored: colored.has(index), highlighted: highlighted === index }" :data-tone="leaf.tone"
         :transform="`translate(${leaf.x} ${leaf.y}) ${leaf.transform}`">
         <path class="petiole" d="M-8 0H82" />
-        <LeafBlade :class="{ arriving: arriving.has(index) }" transform="translate(70 0) scale(.884 1)" />
+        <g transform="translate(335 0)">
+          <g class="blade-center">
+            <LeafBlade class="branch-blade" :class="{ arriving: arriving.has(index) }" transform="translate(-265 0) scale(.884 1)" />
+          </g>
+        </g>
       </g>
       <g v-for="drop in drops.values()" :key="drop.jobId + drop.phase"
-        :ref="el => drop.element = el as SVGGElement" class="colored"
+        :ref="el => drop.element = el as SVGGElement" class="colored" :data-branch="branches.get(drop.jobId) ?? drop.branch"
         :class="drop.phase + '-leaf'" :data-tone="leaves[drop.branch].tone" :data-place="drop.slot % 3"
         :style="drop.style" @animationend.self="finish(drop)" @animationcancel.self="finish(drop)">
         <LeafBlade transform="translate(-265 0) scale(.884 1)" />
@@ -207,7 +239,7 @@ function finish(drop: Drop) {
   z-index: -1;
   right: 0;
   bottom: 0;
-  width: min(42vw, 54svh, 600px);
+  width: var(--tree-width);
   pointer-events: none;
   user-select: none;
 }
@@ -216,6 +248,8 @@ function finish(drop: Drop) {
   --pale: #304237;
   --shade: #26392f;
 }
+.history-tree[data-background] { z-index: -2; }
+.history-tree[data-background="draft"] { opacity: .13; }
 .hill { fill: var(--shade); opacity: .45; }
 .wood { fill: var(--wood); }
 .grain { fill: var(--shade); opacity: .55; }
@@ -231,6 +265,15 @@ function finish(drop: Drop) {
 .colored[data-tone="2"] { color: #b6ca70; fill: #729b55; }
 .colored[data-tone="3"] { color: #e6c277; fill: #c88c43; }
 .colored[data-tone="4"] { color: #97bf83; fill: #538f64; }
+@media (min-width: 721px) {
+  .history-tree { overflow: visible; }
+  .history-tree:has(.highlighted) .tree-leaf.colored:not(.highlighted) { opacity: .5; }
+  .tree-leaf.colored.highlighted { color: #c9f350; fill: #008752; }
+  .highlighted .blade-center {
+    transform: scale(1.22);
+    filter: drop-shadow(0 0 10px #ecffab) drop-shadow(0 0 40px #6fb83dde);
+  }
+}
 .colored[data-place="0"] { --sun: #e3b760; --shadow: #bd7637; }
 .colored[data-place="1"] { --sun: #c2bd66; --shadow: #8c9a4b; }
 .colored[data-place="2"] { --sun: #df9762; --shadow: #b86548; }
@@ -260,14 +303,16 @@ function finish(drop: Drop) {
   100% { filter: blur(68px); opacity: 0; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .history-tree { animation: appear .5s ease-out; }
-  .tree-leaf.colored { transition: color .65s, fill .65s; }
+  .history-tree:not([data-background]) { animation: appear .5s ease-out; }
+  .history-tree[data-background] { transition: opacity .8s ease; }
+  .history-tree[data-background="draft"] { animation: recede .95s ease-in-out; }
+  .tree-leaf.colored { transition: color .65s, fill .65s, opacity .2s; }
+  .history-tree:has(.highlighted) .tree-leaf.colored { transition-duration: .16s; }
+  .blade-center { transition: transform .23s ease-out; }
 }
 @keyframes appear { from { opacity: 0; } }
+@keyframes recede { from { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
   .falling-leaf, .returning-leaf, .fading-leaf { animation: none; }
-}
-@media (max-width: 760px) {
-  .history-tree { width: min(70vw, 40svh); }
 }
 </style>

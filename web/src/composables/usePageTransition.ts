@@ -1,6 +1,10 @@
 // @contributor QiHao
-import { ref, watch } from 'vue'
+import { provide, ref, watch, type InjectionKey, type Ref } from 'vue'
 import { useRouter, type RouteLocationNormalizedLoaded } from 'vue-router'
+import { useJobLeafTransition } from './useJobLeafTransition'
+import type WorkspaceBackdrop from '../components/WorkspaceBackdrop.vue'
+
+export const writingStage: InjectionKey<Ref<InstanceType<typeof WorkspaceBackdrop> | undefined>> = Symbol('writingStage')
 
 function pageDepth(route: RouteLocationNormalizedLoaded) {
   if (route.name === 'preview') return 2
@@ -12,10 +16,13 @@ function pageDepth(route: RouteLocationNormalizedLoaded) {
 export function usePageTransition() {
   const page = ref<HTMLElement>()
   const router = useRouter()
+  const { scene, leavePage, rememberCreated, flying } = useJobLeafTransition(page)
+  const backdrop = ref<InstanceType<typeof WorkspaceBackdrop>>()
+  provide(writingStage, backdrop)
 
   // 只给新内容做进场动画，旧页的表单、请求和轮询随路由切换立即释放。
   watch(router.currentRoute, (to, from, cleanup) => {
-    if (!from.matched.length || to.path === from.path) return
+    if (!from.matched.length || to.path === from.path || flying()) return
     if (from.name === 'login' && !to.meta.public && !to.meta.shared) return
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
 
@@ -24,7 +31,9 @@ export function usePageTransition() {
     const target = container.querySelector('.auth-spread, .guest-settings .settings-body') ?? container
     if (!target.animate) return
     const direction = Math.sign(pageDepth(to) - pageDepth(from))
-    const transform = direction ? `translateX(${direction * 12}px)` : 'translateY(10px)'
+    // 空叶飞入进度卡片时需要稳定的落点，页面本身只淡入。
+    const transform = from.path === '/jobs/new' && to.params.jobId ? 'none'
+      : direction ? `translateX(${direction * 12}px)` : 'translateY(10px)'
     const motion = target.animate([
       { opacity: .24, transform },
       { opacity: 1, transform: 'none' },
@@ -32,5 +41,5 @@ export function usePageTransition() {
     cleanup(() => motion.cancel())
   }, { flush: 'post' })
 
-  return page
+  return { page, scene, leavePage, backdrop, rememberCreated }
 }

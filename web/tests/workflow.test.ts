@@ -8,7 +8,9 @@ import HistoryView from '../src/views/HistoryView.vue'
 import DetailView from '../src/views/DetailView.vue'
 import BilingualPreview from '../src/components/BilingualPreview.vue'
 import FilePicker from '../src/components/FilePicker.vue'
+import HistoryTree from '../src/components/HistoryTree.vue'
 import { useSession } from '../src/composables/useSession'
+import { useShelfTree } from '../src/composables/useShelfTree'
 
 const http = vi.fn<typeof fetch>()
 const wrappers: VueWrapper[] = []
@@ -77,7 +79,7 @@ describe('详情状态与轮询', () => {
     expect(wrapper.text()).not.toContain('%')
   })
 
-  it('枝叶按轮询结果更新，段落翻译达到 100% 后仍须等待两种成品生成', async () => {
+  it('笔迹按轮询结果更新，段落翻译达到 100% 后仍须等待两种成品生成', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const translated = { ...row, completed_paragraphs: 9, stage: 'exporting' }
     http.mockResolvedValueOnce(response({ ...row, status: 'running' }))
@@ -199,7 +201,7 @@ it('长目录可展开，单语阅读跨章保留，章末与书末操作互斥'
 describe('翻译历史', () => {
   const { user } = useSession()
   const account = { userId: 'user-a', username: 'Reader', nickname: '', bio: '' }
-  beforeEach(() => { user.value = account })
+  beforeEach(() => { user.value = { ...account } })
   afterEach(() => { user.value = null })
 
   const books = [
@@ -208,10 +210,24 @@ describe('翻译历史', () => {
   ]
   async function openHistory(items = books, total?: number, cursor: string | null = null) {
     http.mockResolvedValueOnce(response({ items, total, next_cursor: cursor }))
-    const wrapper = mount(HistoryView, { global: { stubs: { RouterLink: { props: ['to'], template: '<a><slot /></a>' } } } })
+    const wrapper = mount(HistoryView, {
+      attachTo: document.body,
+      global: { stubs: { RouterLink: { props: ['to'], template: '<a href="#"><slot /></a>' } } },
+    })
     wrappers.push(wrapper)
     await flushPromises()
     return wrapper
+  }
+
+  function openBackground() {
+    let state!: ReturnType<typeof useShelfTree>
+    const page = defineComponent({
+      components: { HistoryTree },
+      setup() { state = useShelfTree(); return state },
+      template: '<HistoryTree :branches="branches" :colored="colored" :trashed="trashed" />',
+    })
+    wrappers.push(mount(page))
+    return state
   }
 
   function expectLeaves(colored: number, { falling = 0, ground = 0, returning = 0, fading = 0 } = {}) {
@@ -236,15 +252,167 @@ describe('翻译历史', () => {
     expect(document.querySelector('.history-tree')).toBeNull()
   })
 
+  it('离开书架后复用原树，修改昵称保留枝条和落叶，辅助页面不轮询', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const wrapper = await openHistory([books[0], { ...books[1], status: 'running' }], 2)
+    const branch = wrapper.get('[data-job-id="job-b"]').attributes('data-branch')
+    await wrapper.get('.delete-job').trigger('click')
+    wrappers.pop()?.unmount()
+    const tree = openBackground()
+    await tree.ensureLoaded()
+    user.value = { ...account, nickname: 'New name' }
+    await tree.ensureLoaded()
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(http).toHaveBeenCalledTimes(1)
+    expectLeaves(1, { ground: 1 })
+    expect(document.querySelector('.tree-leaf.colored')?.getAttribute('data-branch')).toBe(branch)
+    const next = tree.nextBranch.value
+    expect(tree.colored.value.has(next)).toBe(false)
+    expect(tree.markCreated('created')).toBe(next)
+    expect(tree.markCreated('created')).toBe(next)
+    await flushPromises()
+    expectLeaves(2, { ground: 1 })
+    wrappers.pop()?.unmount()
+    const reopened = await openHistory([{ ...row, status: 'pending', job_id: 'created' }, ...books], 3)
+    expect(reopened.get('[data-job-id="created"]').attributes('data-branch')).toBe(String(next))
+    expect(reopened.get('[data-job-id="job-b"]').attributes('data-branch')).toBe(branch)
+  })
+
+  it('直达新建页只补查一次首页，迟到的历史结果保留刚创建的任务及其位置', async () => {
+    let finish!: (value: Response) => void
+    http.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+    const tree = openBackground()
+    const first = tree.ensureLoaded()
+    const second = tree.ensureLoaded()
+    const initial = tree.nextBranch.value
+    expect(tree.markCreated('created')).toBe(initial)
+    finish(response({ items: books, total: 21, next_cursor: 'more' }))
+    await Promise.all([first, second])
+    expect(tree.branches.value.get('created')).toBe(initial)
+    expectLeaves(22)
+    expect(tree.colored.value.has(tree.nextBranch.value)).toBe(false)
+    expect(http).toHaveBeenCalledTimes(1)
+  })
+
+  it('退出后清空背景树，前一账号迟到的历史响应不能覆盖新账号', async () => {
+    localStorage.setItem('parallelleaf.trash.user-a', JSON.stringify(['job-a']))
+    let finish!: (value: Response) => void
+    http.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+    const pending = openBackground().ensureLoaded()
+    wrappers.pop()?.unmount()
+    user.value = null
+    expect(http.mock.calls[0][1]?.signal?.aborted).toBe(true)
+    await openBackground().ensureLoaded()
+    expectLeaves(0)
+    expect(http).toHaveBeenCalledTimes(1)
+    wrappers.pop()?.unmount()
+    user.value = { ...account, userId: 'user-b' }
+    http.mockResolvedValueOnce(response({ items: [books[1]], total: 1, next_cursor: null }))
+    const current = openBackground()
+    await current.ensureLoaded()
+    finish(response({ items: books, total: 2, next_cursor: null }))
+    await pending
+    expectLeaves(1)
+    expect([...current.branches.value.keys()]).toEqual(['job-b'])
+  })
+
+  it('书架整行详情链接、阅读预览和移入按钮各自可聚焦，操作互不触发', async () => {
+    const router = createRouter({ history: createMemoryHistory(), routes: [
+      { path: '/jobs/:jobId?/:action?', component: HistoryView },
+    ] })
+    await router.push('/jobs')
+    http.mockResolvedValueOnce(response({ items: books, total: 2, next_cursor: null }))
+    const wrapper = mount(HistoryView, { global: { plugins: [router] } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    const entry = wrapper.get('[data-job-id="job-b"]')
+    expect(entry.findAll<HTMLElement>('a, button').map(control => control.element.tabIndex)).toEqual([0, 0, 0])
+    expect(entry.find('a a, a button').exists()).toBe(false)
+    expect(entry.get('a.book-row').attributes('href')).toBe('/jobs/job-b')
+    await entry.get('.row-arrow').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/jobs/job-b')
+    await router.push('/jobs')
+    await entry.get('.preview-link').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/jobs/job-b/preview')
+    await router.push('/jobs')
+    await entry.get('.delete-job').trigger('click')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/jobs')
+    await wrapper.get('.show-trash').trigger('click')
+    const trashed = wrapper.get('[data-job-id="job-b"]')
+    expect(trashed.find('a, .row-arrow').exists()).toBe(false)
+    expect(trashed.findAll('button').map(button => button.classes()[0])).toEqual(['restore-job', 'purge-job'])
+  })
+
+  it('桌面整行悬停与键盘聚焦点亮对应叶片，移动到行内操作时保留高亮', async () => {
+    const wrapper = await openHistory()
+    const highlighted = () => document.querySelectorAll('.tree-leaf.highlighted')
+    for (const entry of wrapper.findAll('.library-entry')) {
+      const branch = entry.attributes('data-branch')
+      const leaf = document.querySelector(`.tree-leaf.colored[data-branch="${branch}"]`)
+      expect(leaf?.querySelector('g.branch-blade')).toBeTruthy()
+      await entry.trigger('mouseenter')
+      expect(highlighted()[0]).toBe(leaf)
+      await entry.get('.book-row').trigger('mouseleave', { relatedTarget: entry.get('.preview-link').element })
+      expect(highlighted()[0]).toBe(leaf)
+      await entry.trigger('mouseleave')
+      expect(highlighted()).toHaveLength(0)
+      for (const selector of ['.book-row', '.preview-link', '.delete-job']) {
+        const target = entry.get<HTMLElement>(selector)
+        await target.trigger('mouseenter')
+        expect(highlighted()).toHaveLength(1)
+        expect(highlighted()[0]).toBe(leaf)
+        await target.trigger('mouseleave')
+        expect(highlighted()).toHaveLength(0)
+        target.element.focus()
+        await flushPromises()
+        expect(highlighted()).toHaveLength(1)
+        expect(highlighted()[0]).toBe(leaf)
+        target.element.blur()
+        await flushPromises()
+        expect(highlighted()).toHaveLength(0)
+      }
+    }
+    expect(localStorage.length).toBe(0)
+  })
+
+  it('窄屏触碰书架上的操作不触发树冠高亮', async () => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false }))
+    const wrapper = await openHistory()
+    await wrapper.get('.book-row').trigger('mouseenter')
+    expect(document.querySelector('.tree-leaf.highlighted')).toBeNull()
+  })
+
   it('按账号总数着色，加载下一页不重复增加叶片', async () => {
     const items = Array.from({ length: 20 }, (_, i) => ({ ...books[0], job_id: 'page-' + i }))
     const wrapper = await openHistory(items, 22, 'next')
+    const firstPage = wrapper.findAll('.library-entry').map(entry => entry.attributes('data-branch'))
     expectLeaves(22)
     http.mockResolvedValueOnce(response({ items: books, total: 22, next_cursor: null }))
     await wrapper.get('.more').trigger('click')
     await flushPromises()
-    expect(wrapper.findAll('.library-entry')).toHaveLength(22)
+    const all = wrapper.findAll('.library-entry').map(entry => entry.attributes('data-branch'))
+    expect(all.slice(0, 20)).toEqual(firstPage)
+    expect(new Set(all).size).toBe(22)
     expectLeaves(22)
+  })
+
+  it('返回书架时新增的任务不占用原任务的叶片，后续页的位置保留到加载时', async () => {
+    const wrapper = await openHistory(books, 2)
+    const first = wrapper.get('[data-job-id="job-a"]').attributes('data-branch')
+    const second = wrapper.get('[data-job-id="job-b"]').attributes('data-branch')
+    expect(first).not.toBe(second)
+    wrappers.pop()?.unmount()
+    const reopened = await openHistory([{ ...books[0], job_id: 'new' }, books[0]], 3, 'next')
+    expect(reopened.get('[data-job-id="job-a"]').attributes('data-branch')).toBe(first)
+    expect(document.querySelector(`.tree-leaf.colored[data-branch="${second}"]`)).not.toBeNull()
+    http.mockResolvedValueOnce(response({ items: [books[1]], total: 3, next_cursor: null }))
+    await reopened.get('.more').trigger('click')
+    await flushPromises()
+    expect(reopened.get('[data-job-id="job-b"]').attributes('data-branch')).toBe(second)
+    expectLeaves(3)
   })
 
   it('首页任务全部移入回收站后自动加载下一页，着色只计书架任务', async () => {
@@ -294,7 +462,15 @@ describe('翻译历史', () => {
 
   it('恢复先移入的任务时，后一片叶子继续飘落并留在地上', async () => {
     const wrapper = await openHistory(books, 2)
-    await wrapper.get('.delete-job').trigger('click')
+    const branchA = wrapper.get('[data-job-id="job-a"]').attributes('data-branch')
+    const branchB = wrapper.get('[data-job-id="job-b"]').attributes('data-branch')
+    const move = wrapper.get('.delete-job')
+    await move.trigger('mouseenter')
+    await move.trigger('click')
+    expect(document.querySelector('.tree-leaf.highlighted')).toBeNull()
+    expect(document.querySelector('.falling-leaf')?.getAttribute('data-branch')).toBe(branchA)
+    expect(document.querySelector('.tree-leaf.colored')?.getAttribute('data-branch')).toBe(branchB)
+    expect(wrapper.get('.library-entry').attributes('data-branch')).toBe(branchB)
     await finishLeaf('falling')
     await wrapper.get('.delete-job').trigger('click')
     expectLeaves(0, { ground: 1, falling: 1 })
@@ -303,11 +479,21 @@ describe('翻译历史', () => {
     await first.get('.restore-job').trigger('click')
     expect(wrapper.get('.row-title').text()).toContain('Other')
     expectLeaves(1, { returning: 1, falling: 1 })
+    expect(document.querySelector('.returning-leaf')?.getAttribute('data-branch')).toBe(branchA)
+    expect(document.querySelector('.falling-leaf')?.getAttribute('data-branch')).toBe(branchB)
     await finishLeaf('falling')
     expectLeaves(1, { returning: 1, ground: 1 })
     await finishLeaf('returning', 'animationcancel')
     await wrapper.get('.show-library').trigger('click')
     expectLeaves(1, { ground: 1 })
+    expect(wrapper.get('.library-entry').attributes('data-branch')).toBe(branchA)
+    expect(document.querySelector('.tree-leaf.colored')?.getAttribute('data-branch')).toBe(branchA)
+    const groundPosition = () => document.querySelector<SVGGElement>('.ground-leaf')!.style.getPropertyValue('--to')
+    const position = groundPosition()
+    wrappers.pop()?.unmount()
+    await openHistory(books, 2)
+    expectLeaves(1, { ground: 1 })
+    expect(groundPosition()).toBe(position)
   })
 
   it('减少动态效果时移入、撤销和永久删除直接更新树冠和地面', async () => {

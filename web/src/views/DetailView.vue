@@ -1,20 +1,27 @@
 <!-- @contributor QiHao -->
 <script setup lang="ts">
 import { t } from '../i18n/messages'
-import { computed, onScopeDispose, ref, watch } from 'vue'
+import { computed, inject, onScopeDispose, ref, watch } from 'vue'
 import { ArrowLeft, BookOpen, Download, RefreshCw } from '@lucide/vue'
 import { serviceMessage } from '../i18n/errors'
 import { download, retryJob, type Format } from '../api/jobs'
 import { ApiError, errorText } from '../api/client'
 import { useJobPolling } from '../composables/useJobPolling'
-import { useJobTrash } from '../composables/useJobTrash'
+import { useShelfTree } from '../composables/useShelfTree'
+import { writingStage } from '../composables/usePageTransition'
 import BilingualPreview from '../components/BilingualPreview.vue'
 import BranchProgress from '../components/BranchProgress.vue'
 import JobStatus from '../components/JobStatus.vue'
 
 const props = defineProps<{ jobId: string }>()
 const { job, error, missing, refresh } = useJobPolling(props.jobId)
-const { ids: trashed, setTrashed, storageError } = useJobTrash()
+const writing = inject(writingStage, undefined)
+const starting = computed(() => writing?.value?.isEntering(props.jobId))
+// 首次查询完成后，按实际渲染的进度区、成品或错误页衔接新建动画。
+watch([job, error, missing], () => {
+  if (job.value || error.value || missing.value) writing?.value?.land(props.jobId)
+}, { flush: 'post', once: true })
+const { trashed, setTrashed, storageError } = useShelfTree()
 const reusedJob = window.history.state?.reusedJob === true
 const retrying = ref(false)
 const retryError = ref('')
@@ -23,10 +30,10 @@ const fileErrors = ref<Partial<Record<Format, string>>>({})
 const scope = new AbortController()
 onScopeDispose(() => scope.abort())
 
-// 只有在本页等到任务成功时才短暂展示完成标记，直接打开成品时立即阅读。
+// 新建的小文件可能在首次查询前就已完成，同样等钢笔落下并写完后再收起。
 const finishing = ref(false)
 watch(() => job.value?.status, (status, previous) => {
-  finishing.value = status === 'succeeded' && (previous === 'running' || previous === 'pending')
+  finishing.value = status === 'succeeded' && (starting.value || previous === 'running' || previous === 'pending')
     && !!window.matchMedia?.('(prefers-reduced-motion: no-preference)').matches
 })
 
@@ -73,12 +80,12 @@ async function save(format: Format) {
     <p v-else-if="reusedJob" class="notice" role="status">{{ t('这份文件已有翻译任务，已打开原任务。') }}</p>
     <header class="detail-heading"><JobStatus :status="job.status" /><h1>{{ job.title }}</h1>
       <p class="meta">{{ t('英语 → 中文') }} <span>{{ t('任务 ID') }} · {{ job.jobId }}</span></p></header>
-    <div v-if="job.status !== 'succeeded' || finishing" :class="{ finishing }"
+    <div v-if="job.status !== 'succeeded' || finishing" :class="{ finishing: finishing && !starting }"
       @animationend.self="finishing = false" @animationcancel.self="finishing = false">
       <div class="progress-clip">
         <section class="progress-panel panel">
           <h2 aria-live="polite">{{ stage }}</h2>
-          <BranchProgress v-if="job.total || job.status !== 'failed'" :job="job" :paused="!!error" />
+          <BranchProgress v-if="job.total || job.status !== 'failed'" :job="job" :paused="!!error" :starting="starting" />
           <template v-if="job.status === 'failed'">
             <p class="error">{{ job.error ? serviceMessage(job.error.code, job.error.message) : t('处理失败，请更换文件重试。') }}</p>
             <button v-if="job.error?.retryable" class="primary" :disabled="retrying" @click="retry"><RefreshCw :size="16" />{{ t('重试原任务') }}</button>
@@ -108,7 +115,7 @@ async function save(format: Format) {
 
 <style scoped>
 .progress-clip .hint { margin-top: 14px; }
-.finishing { display: grid; animation: fold .36s ease-in-out 1.45s forwards; }
+.finishing { display: grid; animation: fold .36s ease-in-out 1.65s forwards; }
 .finishing .progress-clip { overflow: hidden; }
 @keyframes fold {
   from { grid-template-rows: 1fr; opacity: 1; }

@@ -2,11 +2,12 @@
 <script setup lang="ts">
 import { t } from '../i18n/messages'
 import { locale } from '../composables/usePreferences'
-import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
+import { computed, inject, nextTick, onMounted, onScopeDispose, ref, watch } from 'vue'
 import { ArrowRight, BookOpen, ChevronRight, LibraryBig, Plus, RotateCcw, Trash2 } from '@lucide/vue'
 import { deleteJob, detail, history, type JobSummary } from '../api/jobs'
 import { ApiError, errorText } from '../api/client'
-import { useJobTrash } from '../composables/useJobTrash'
+import { useShelfTree } from '../composables/useShelfTree'
+import { shelfPosition } from '../composables/useJobLeafTransition'
 import HistoryTree, { type LeafMotion } from '../components/HistoryTree.vue'
 import JobStatus from '../components/JobStatus.vue'
 
@@ -18,18 +19,38 @@ const error = ref('')
 const deleting = ref('')
 const deleteError = ref<{ id: string; message: string }>()
 const scope = new AbortController()
-const { ids: trashed, setTrashed, storageError, forget, isTrashed } = useJobTrash(jobId => {
+const {
+  branches, colored, trashed, shelfCount, syncHistory, setTrashed, storageError, forget, isTrashed,
+} = useShelfTree(jobId => {
   const job = items.value.find(item => item.jobId === jobId)
   if (job) void refreshJob(job, scope.signal)
 })
 const inTrash = ref(false)
 const leafMotion = ref<LeafMotion>()
 const visible = computed(() => items.value.filter(job => trashed.value.has(job.jobId) === inTrash.value))
-const shelfCount = computed(() => {
-  const loaded = items.value.filter(job => !trashed.value.has(job.jobId)).length
-  // 其他设备可能已永久删除部分任务，核对完所有分页前至少保留当前书架的实际数量。
-  return Math.max(loaded, (total.value ?? 0) - trashed.value.size)
+const hovered = ref<string>()
+const focused = ref<string>()
+const desktop = window.matchMedia?.('(min-width: 721px)')
+const wide = ref(desktop?.matches ?? window.innerWidth >= 721)
+function updateWidth(event: MediaQueryListEvent) { wide.value = event.matches }
+desktop?.addEventListener?.('change', updateWidth)
+const highlighted = computed(() => {
+  const id = hovered.value ?? focused.value
+  if (wide.value && !inTrash.value && id && !trashed.value.has(id)) return branches.value.get(id)
 })
+function leaveEntry(event: MouseEvent) {
+  if (event.relatedTarget instanceof Node && (event.currentTarget as Node).contains(event.relatedTarget)) return
+  hovered.value = undefined
+}
+function focusEntry(id: string, event: FocusEvent) {
+  if (!(event.target as HTMLElement).matches(':focus-visible')) return
+  hovered.value = undefined
+  focused.value = id
+}
+function clearHighlight() {
+  hovered.value = undefined
+  focused.value = undefined
+}
 const hasMore = computed(() => !!cursor.value && (!inTrash.value || visible.value.length < trashed.value.size))
 const moved = ref<JobSummary>()
 let undoTimer: ReturnType<typeof setTimeout> | undefined
@@ -77,10 +98,7 @@ async function load() {
       cursor.value = result.nextCursor
       // 翻页期间可能已删除任务，避免旧响应把刚落下的叶子加回来。
       if (total.value === previousTotal) total.value = result.total
-      if (!cursor.value && trashed.value.size) {
-        const existing = new Set(items.value.map(job => job.jobId))
-        forget([...trashed.value].filter(id => !existing.has(id)))
-      }
+      syncHistory(items.value, total.value, !cursor.value)
     } while (view === inTrash.value && hasMore.value && visible.value.length === start)
   } catch (e) { if (!scope.signal.aborted) error.value = errorText(e) }
   finally { busy.value = false }
@@ -90,19 +108,23 @@ function forgetJob(jobId: string) {
   const index = items.value.findIndex(job => job.jobId === jobId)
   if (index === -1) return
   items.value.splice(index, 1)
+  branches.value.delete(jobId)
   if (total.value !== undefined) total.value = Math.max(0, total.value - 1)
   if (trashed.value.has(jobId)) {
     forget([jobId])
     leafMotion.value = { jobId, phase: 'fading' }
   }
+  syncHistory(items.value, total.value, !cursor.value)
   if (moved.value?.jobId === jobId) moved.value = undefined
 }
 function changeView(trash: boolean) {
+  clearHighlight()
   inTrash.value = trash
   moved.value = undefined
 }
 function move(item: JobSummary, trash: boolean) {
   if (deleting.value || !setTrashed(item.jobId, trash)) return
+  clearHighlight()
   leafMotion.value = { jobId: item.jobId, phase: trash ? 'falling' : 'returning' }
   deleteError.value = undefined
   clearTimeout(undoTimer)
@@ -128,15 +150,32 @@ async function purge(item: JobSummary) {
   }
   if (!scope.signal.aborted) forgetJob(item.jobId)
 }
-onMounted(load)
+const previous = inject(shelfPosition, undefined)?.()
+const library = ref<HTMLElement>()
+onMounted(async () => {
+  await load()
+  if (!previous) return
+  // 最多回到离开时所在的分页，避免已删除的任务触发全量查询。
+  const selected = () => visible.value.findIndex(item => item.jobId === previous.jobId)
+  while (!scope.signal.aborted && !busy.value && !error.value && !inTrash.value && hasMore.value
+    && visible.value.length < previous.rows && selected() < 0) await load()
+  await nextTick()
+  if (scope.signal.aborted || inTrash.value) return
+  const bounds = library.value?.children[selected()]?.getBoundingClientRect()
+  if (bounds) {
+    const top = Math.max(0, Math.min(previous.top, window.innerHeight - bounds.height - 16))
+    window.scrollBy(0, bounds.top - top)
+  }
+})
 onScopeDispose(() => {
+  desktop?.removeEventListener?.('change', updateWidth)
   clearTimeout(undoTimer)
   scope.abort()
 })
 </script>
 
 <template>
-  <HistoryTree :count="shelfCount" :trashed="trashed" :motion="leafMotion" />
+  <HistoryTree :branches="branches" :colored="colored" :highlighted="highlighted" :trashed="trashed" :motion="leafMotion" />
   <header class="page-heading history-heading"><div><h1>{{ t('我的翻译') }}</h1>
     <p class="intro">{{ inTrash ? t('回收站仅在当前浏览器生效。后台翻译会继续，永久删除会影响所有设备。') : t('查看翻译进度，继续阅读已完成的双语书。') }}</p></div>
     <RouterLink v-if="items.length || inTrash" class="primary" to="/jobs/new"><Plus :size="17" />{{ t('新建任务') }}</RouterLink>
@@ -150,12 +189,16 @@ onScopeDispose(() => {
     </button>
   </div>
   <p v-if="storageError" class="notice error" role="alert">{{ t('无法读写回收站，请允许浏览器保存本地数据后重试。') }}</p>
-  <section v-if="visible.length" class="library" :aria-label="inTrash ? t('回收站') : t('翻译历史')">
-    <div v-for="item in visible" :key="item.jobId" class="library-entry">
-      <component :is="inTrash ? 'div' : 'RouterLink'" :to="inTrash ? undefined : '/jobs/' + item.jobId" class="book-row">
+  <section v-if="visible.length" ref="library" class="library" :aria-label="inTrash ? t('回收站') : t('翻译历史')">
+    <div v-for="item in visible" :key="item.jobId" class="library-entry" :class="{ 'shelf-entry': !inTrash }"
+      :data-job-id="item.jobId" :data-branch="branches.get(item.jobId)"
+      @mouseenter.capture="hovered = item.jobId" @mouseleave.capture="leaveEntry"
+      @focusin="focusEntry(item.jobId, $event)" @focusout="focused = undefined">
+      <component :is="inTrash ? 'div' : 'RouterLink'" :to="inTrash ? undefined : '/jobs/' + item.jobId"
+        class="book-row">
         <span class="book-icon"><BookOpen :size="22" /></span>
         <div class="row-title"><strong>{{ item.title }}</strong><small>{{ t('英语 → 中文') }} · <time :datetime="item.createdAt">{{ date.format(new Date(item.createdAt)) }}</time></small></div>
-        <JobStatus :status="item.status" /><ChevronRight v-if="!inTrash" class="row-arrow" :size="18" />
+        <JobStatus :status="item.status" /><ChevronRight v-if="!inTrash" class="row-arrow" :size="18" aria-hidden="true" />
       </component>
       <div v-if="inTrash" class="history-actions">
         <button class="restore-job" :disabled="!!deleting" @click="move(item, false)">
@@ -166,7 +209,8 @@ onScopeDispose(() => {
         </button>
       </div>
       <div v-else class="history-actions">
-        <RouterLink v-if="item.status === 'succeeded'" class="preview-link" :to="{ path: '/jobs/' + item.jobId + '/preview', state: { fromLibrary: true } }">
+        <RouterLink v-if="item.status === 'succeeded'" class="preview-link"
+          :to="{ path: '/jobs/' + item.jobId + '/preview', state: { fromLibrary: true } }">
           {{ t('阅读预览') }}
         </RouterLink>
         <button type="button" class="delete-job" :disabled="!!deleting" @click="move(item, true)">
@@ -196,3 +240,18 @@ onScopeDispose(() => {
     {{ t('已移入本机回收站') }}<button @click="move(moved, false)">{{ t('撤销') }}</button>
   </div>
 </template>
+
+<style scoped>
+/* 长列表保留一层底色保护文字对比度，同时让背景叶片透过行和按钮。 */
+@media (min-width: 721px) {
+  .library { --veil: color-mix(in srgb, var(--paper) 55%, transparent); }
+  .library .shelf-entry:is(:hover, :focus-within) { background: color-mix(in srgb, var(--soft) 55%, transparent); }
+  .library :is(.preview-link, .delete-job) {
+    background: color-mix(in srgb, var(--surface) 58%, transparent);
+  }
+  .library .status-pill { background: color-mix(in srgb, var(--pill-bg) 70%, transparent); }
+  .library .status-pill.succeeded { background: color-mix(in srgb, var(--success-bg) 70%, transparent); }
+  .library .status-pill.running { background: color-mix(in srgb, var(--running-bg) 70%, transparent); }
+  .library .status-pill.failed { background: color-mix(in srgb, var(--failed-bg) 70%, transparent); }
+}
+</style>

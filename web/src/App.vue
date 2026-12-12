@@ -7,6 +7,8 @@ import { LibraryBig, Plus, Settings, LogOut } from '@lucide/vue'
 import { auth } from './api/auth'
 import { errorText } from './api/client'
 import BrandMark from './components/BrandMark.vue'
+import JobLeafScene from './components/JobLeafScene.vue'
+import WorkspaceBackdrop from './components/WorkspaceBackdrop.vue'
 import { useLoginTransition } from './composables/useLoginTransition'
 import { usePageTransition } from './composables/usePageTransition'
 import { useSession } from './composables/useSession'
@@ -16,7 +18,11 @@ const route = useRoute()
 const router = useRouter()
 const { user, clear, restore, restoreError } = useSession()
 const { workspace, leaveLogin } = useLoginTransition()
-const page = usePageTransition()
+const { page, scene, leavePage, backdrop, rememberCreated } = usePageTransition()
+function leaveArea(area: Element, done: () => void) {
+  if (area.classList.contains('guest') && route.name !== 'preview') leaveLogin(area, done)
+  else leavePage(area, done)
+}
 const busy = ref(false)
 const message = ref('')
 async function logout() {
@@ -45,11 +51,11 @@ async function reconnect() {
     <BrandMark /><h1>{{ t('暂时无法连接书房') }}</h1><p role="alert">{{ restoreError }}</p>
     <button class="primary" :disabled="busy" @click="reconnect">{{ t('重新连接') }}</button> <RouterLink to="/settings">{{ t('设置') }}</RouterLink>
   </main>
-  <main v-else-if="user && route.name === 'preview'" class="reading-room">
-    <div ref="page"><RouterView :key="route.path + user.userId" /></div>
-  </main>
-  <Transition v-else :css="false" @leave="leaveLogin">
-    <div v-if="user && !route.meta.public" ref="workspace" class="workspace">
+  <Transition v-else :css="false" @leave="leaveArea">
+    <main v-if="user && route.name === 'preview'" class="reading-room">
+      <div ref="page"><RouterView :key="route.path + user.userId" /></div>
+    </main>
+    <div v-else-if="user && !route.meta.public" ref="workspace" class="workspace">
       <aside class="rail">
         <RouterLink to="/jobs" class="brand-link" :aria-label="t('ParallelLeaf 我的翻译')"><BrandMark /></RouterLink>
         <nav :aria-label="t('工作区')">
@@ -69,11 +75,16 @@ async function reconnect() {
         </div>
       </aside>
       <main class="content">
-        <div ref="page"><RouterView :key="route.path + user.userId" /></div>
+        <Transition :css="false" @leave="leavePage">
+          <div :key="route.path + user.userId" ref="page"><RouterView /></div>
+        </Transition>
       </main>
     </div>
     <div v-else-if="route.meta.public || route.meta.shared" ref="page" class="guest">
       <RouterView :key="route.name" />
     </div>
   </Transition>
+  <JobLeafScene v-if="user && !route.meta.public" ref="scene" />
+  <WorkspaceBackdrop v-if="(user && !route.meta.public) || route.name === 'settings'"
+    :key="user?.userId" ref="backdrop" @assigned="rememberCreated" />
 </template>
