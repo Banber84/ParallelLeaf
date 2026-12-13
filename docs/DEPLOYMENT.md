@@ -43,6 +43,37 @@ docker compose up -d --no-deps worker
 - **宿主机连接 MySQL。** 在 [Compose 配置](../compose.yaml)的 `db` 服务中取消 `ports` 和下一行的注释，执行 `docker compose up -d --no-deps db`。客户端连接 `127.0.0.1:13306`，数据库和用户名均为 `parallel_leaf`，密码取根目录 `.env` 中的 `MYSQL_PASSWORD`。关闭映射时重新注释这两行并执行同一命令。
 - **升级。** 等待正在处理的任务结束，停止服务并成组备份数据库卷和书籍卷，保留对应的应用版本。切换到目标版本后，重新执行构建与启动命令，检查迁移日志，并用历史任务验证预览和下载。如果需要回退且旧代码与新库结构不兼容，使用升级前的版本和配套备份恢复。
 
+## 从 main 发布单机部署包
+
+默认分支为 `develop`。准备发布时，创建以 `main` 为目标分支的合并请求。合并后等 `main` 的推送 CI 通过，再给该提交打标签。下面以 `ParallelLeaf-v0.3.0` 为例。
+
+```bash
+git fetch origin main
+git tag -a ParallelLeaf-v0.3.0 origin/main -m "ParallelLeaf v0.3.0"
+git push origin refs/tags/ParallelLeaf-v0.3.0
+```
+
+[Release 工作流](../.github/workflows/release.yml)接受 `ParallelLeaf-vX.Y.Z` 和 `vX.Y.Z` 两种数字版本标签，同一版本选用一种。标签指向的提交须包含该工作流，属于 `main` 历史且通过该分支的推送 CI。如果创建标签时 CI 还在运行，等 CI 通过后在 Actions 中重跑对应的 Release 任务。
+
+工作流在独立环境中用样书验证上传、翻译、双语预览和两种成品下载。通过后，GitHub Release 会提供 `linux/amd64` 部署包和 SHA-256 校验文件。包内含 Web 与后端镜像、`compose.yaml`、`.env.example` 和 `harbor.txt`。目标主机需要本地已有 `mysql:8.4` 镜像，或能在首次启动时拉取它。
+
+将两个附件下载到同一目录，在 Linux 主机上校验并解压。按[首次启动](#首次启动)第 1 步生成并填写两组数据库密码。
+
+```bash
+sha256sum -c ParallelLeaf-v0.3.0-linux-amd64.tar.gz.sha256
+tar -xzf ParallelLeaf-v0.3.0-linux-amd64.tar.gz
+cd ParallelLeaf-v0.3.0-linux-amd64
+cp -n .env.example .env
+chmod 600 .env
+```
+
+填好 `.env` 后导入镜像并启动服务。打开[本机入口](http://127.0.0.1:8080)，上传包内的 `harbor.txt` 即可验收。
+
+```bash
+docker load -i images.tar
+docker compose up -d --no-build --wait --wait-timeout 180
+```
+
 ## 测试环境自动部署
 
 [Deploy staging 工作流](../.github/workflows/deploy-staging.yml)在 `develop` 的推送通过 CI 后构建同一提交的 Web 和后端镜像，再通过 SSH 更新测试主机。服务器使用限时 HTTPS 链接下载应用镜像包，并复用本地的 MySQL 8.4 镜像。GitHub 从默认分支读取 `workflow_run` 的工作流定义。推送给测试环境的提交也需要带有对应的 Compose 配置和部署脚本。
