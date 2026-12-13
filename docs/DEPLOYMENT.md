@@ -106,9 +106,11 @@ docker load -i images.tar
 docker compose up -d --no-build --wait --wait-timeout 180
 ```
 
-## 测试环境自动部署
+## 测试环境部署
 
-[Deploy staging 工作流](../.github/workflows/deploy-staging.yml)在 `develop` 的推送通过 CI 后构建同一提交的 Web 和后端镜像，再通过 SSH 更新测试主机。服务器使用限时 HTTPS 链接下载应用镜像包，并复用本地的 MySQL 8.4 镜像。GitHub 从默认分支读取 `workflow_run` 的工作流定义。推送给测试环境的提交也需要带有对应的 Compose 配置和部署脚本。
+[Deploy staging 工作流](../.github/workflows/deploy-staging.yml)默认手动运行。等 `develop` 最新提交的推送 CI 通过后，在 GitHub 的 Actions → Deploy staging 中点击“Run workflow”，选择 `develop` 并确认。工作流会核对该提交的 CI 结果。若构建期间 `develop` 有新提交，工作流会跳过服务器更新。请等待新提交通过 CI 后重新运行。
+
+需要恢复自动部署时，在 Settings → Secrets and variables → Actions → Variables 中将仓库变量 `STAGING_AUTO_DEPLOY` 设为 `true`。设为 `false` 或删除该变量即可恢复手动模式。手动模式下，CI 完成后触发的部署作业会显示为跳过。
 
 1. 在目标 Linux 主机准备 Docker、Compose v2.24.4 或更新版本、Python 3、Bash、tar 和 curl，并确认主机能访问 GitHub Actions 的产物下载地址。创建部署账号和独立的测试目录，账号应能通过 SSH 登录、写入目录并操作 Docker。在目录中按[部署配置示例](../.env.example)建立 `.env`，填写两组测试数据库密码。如与其他环境共用主机，选择未被占用的 `WEB_PORT`。公网 HTTPS 沿用上文反向代理配置。
 
@@ -126,7 +128,7 @@ docker compose up -d --no-build --wait --wait-timeout 180
    | 密钥 | `STAGING_SSH_KEY` | 对应部署公钥的专用私钥，供 Actions 非交互登录。 |
 
    构建默认面向 `linux/amd64`。ARM64 主机在仓库级 Actions Variables 中设置 `STAGING_PLATFORM=linux/arm64`。如果主机只能从局域网访问，在局域网内为此部署作业配置专用的自托管 runner，并在仓库级变量 `STAGING_DEPLOY_RUNNER` 指定其标签。该 runner 需能使用 Docker、Bash、tar、gzip、SSH 客户端和 GitHub CLI，也需能访问构建所用的镜像仓库和依赖源。
-3. 推送或合入一项改动到 `develop`，在 GitHub Actions 查看 CI 和 Deploy staging。Runner 用提交 SHA 标记两个应用镜像，并将压缩镜像保存为保留一天的 Actions 产物。工作流先检查测试主机上已加载 MySQL 镜像，再下载和导入应用镜像并执行 Compose 更新。
+3. 按本节开头的步骤触发部署。Runner 用提交 SHA 标记两个应用镜像，并将压缩镜像保存为保留一天的 Actions 产物。工作流先检查测试主机上已加载的 MySQL 镜像，再通过限时 HTTPS 链接下载和导入应用镜像并执行 Compose 更新。
 
 [测试环境 Compose 配置](../compose.staging.yaml)使用独立项目名 `parallelleaf-staging` 和相应的数据卷，并关闭 MySQL 的宿主机端口映射。每次部署从服务器部署目录下的 `.env` 读取 `TRANSLATION_MODE` 和 `DEEPL_AUTH_KEY`，模式选择与单机部署一致。
 

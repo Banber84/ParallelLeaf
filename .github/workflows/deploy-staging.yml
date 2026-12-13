@@ -2,6 +2,7 @@
 name: Deploy staging
 
 on:
+  workflow_dispatch:
   workflow_run:
     workflows: [CI]
     branches: [develop]
@@ -14,9 +15,11 @@ jobs:
   deploy:
     name: 构建、部署并验证测试环境
     if: >-
-      github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.event == 'push' &&
-      github.event.workflow_run.head_repository.full_name == github.repository
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/develop') ||
+      (github.event_name == 'workflow_run' && vars.STAGING_AUTO_DEPLOY == 'true' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ${{ vars.STAGING_DEPLOY_RUNNER || 'ubuntu-24.04' }}
     environment: staging
     timeout-minutes: 45
@@ -27,13 +30,25 @@ jobs:
       group: parallelleaf-staging
       cancel-in-progress: false
     env:
-      RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
+      RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
       TARGET_PLATFORM: ${{ vars.STAGING_PLATFORM || 'linux/amd64' }}
 
     steps:
+      - name: 核对手动部署提交的 CI 结果
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
+          result="$(gh api "$runs?branch=develop&event=push&head_sha=$RELEASE_SHA&per_page=1" \
+            --jq '.workflow_runs[0].conclusion')"
+          [[ "$result" == success ]] ||
+            { echo "::error::请确认该提交在 develop 上的推送 CI 已通过，再手动部署。"; exit 1; }
       - uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
+          ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
       - uses: docker/setup-qemu-action@v3
         if: env.TARGET_PLATFORM == 'linux/arm64'
@@ -60,7 +75,7 @@ jobs:
         id: image_bundle
         uses: actions/upload-artifact@v6
         with:
-          name: staging-images-${{ github.event.workflow_run.head_sha }}
+          name: staging-images-${{ env.RELEASE_SHA }}
           path: ${{ runner.temp }}/parallelleaf-images.tar.gz
           if-no-files-found: error
           retention-days: 1
