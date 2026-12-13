@@ -5,6 +5,8 @@ import { ApiError, errorText } from '../api/client'
 
 const user = ref<Awaited<ReturnType<typeof auth.me>> | null>(null)
 const restoreError = ref('')
+// 绑定、换绑和改密共用邮箱发送间隔，只在当前会话保留时间戳。
+const emailCooldownUntil = ref(0)
 let known = false
 let restoring: Promise<void> | undefined
 
@@ -27,9 +29,10 @@ function restore() {
 function clear() {
   known = true
   user.value = null
+  emailCooldownUntil.value = 0
   restoreError.value = ''
 }
 
 export function useSession() {
-  return { user, restoreError, restore, clear }
+  return { user, restoreError, restore, clear, emailCooldownUntil }
 }

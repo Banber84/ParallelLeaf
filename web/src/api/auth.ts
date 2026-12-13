@@ -5,6 +5,7 @@ export const recoveryQuestions = ['你最喜欢的一本书叫什么？', '你�
 export type RecoveryAnswers = [string, string, string]
 
 interface AccountResponse { user_id: string; username: string; nickname: string; bio: string }
+interface EmailBinding { action: 'bind' | 'change'; email: string; password: string }
 
 async function account(response: Response) {
   const data: AccountResponse = await response.json()
@@ -12,6 +13,24 @@ async function account(response: Response) {
 }
 
 export const auth = {
+  async emailStatus(signal: AbortSignal) {
+    const response = await request('/auth/me/email', { signal })
+    const data: { enabled: boolean; masked_email: string | null } = await response.json()
+    return { enabled: data.enabled, maskedEmail: data.masked_email }
+  },
+  async sendBindingCode(binding: EmailBinding, signal: AbortSignal) {
+    await request('/auth/me/email/code', jsonPost(binding, signal))
+  },
+  async confirmBinding(binding: EmailBinding, code: string, oldCode: string, signal: AbortSignal) {
+    const body = { ...binding, code, old_code: binding.action === 'change' ? oldCode : undefined }
+    await request('/auth/me/email', { ...jsonPost(body, signal), method: 'PUT' })
+  },
+  async sendResetCode(email: string, signal: AbortSignal) {
+    await request('/auth/email/reset-password/code', jsonPost({ email }, signal))
+  },
+  async resetByEmail(email: string, code: string, newPassword: string, signal: AbortSignal) {
+    await request('/auth/email/reset-password', jsonPost({ email, code, new_password: newPassword }, signal))
+  },
   async me() { return account(await request('/auth/me')) },
   async login(username: string, password: string, signal: AbortSignal) {
     return account(await request('/auth/login', jsonPost({ username, password }, signal)))

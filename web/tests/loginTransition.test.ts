@@ -98,7 +98,8 @@ it('注册、找回密码和登录前设置只切换正文，快速切换时取�
   expect(animate.mock.contexts[1]).toBe(wrapper.get('.settings-body').element)
   await router.push('/forgot-password')
   expect(animate).toHaveBeenCalledTimes(3)
-  expect(wrapper.findAll('#username')).toHaveLength(1)
+  expect(wrapper.findAll('#reset-email')).toHaveLength(1)
+  expect(wrapper.find('#username').exists()).toBe(false)
   expect(wrapper.find('.guest[inert]').exists()).toBe(false)
 })
 

@@ -17,8 +17,11 @@ async function openForm(name: 'login' | 'register' | 'recover') {
   ] })
   await router.push({ name })
   const wrapper = mount(AuthView, { global: { plugins: [router] } })
+  if (name === 'recover') await wrapper.get('.recovery-method button:last-child').trigger('click')
   await wrapper.get('#password').setValue('Sample123')
   if (name === 'register') {
+    vi.spyOn(auth, 'login').mockRejectedValue(new Error())
+    await wrapper.get('#email').setValue('reader@example.com')
     await wrapper.get('#confirm-password').setValue('Sample123')
     for (const [index, answer] of ['Book', 'Place', 'Hero'].entries()) {
       await wrapper.get('#answer-' + index).setValue(answer)

@@ -1,11 +1,12 @@
 <!-- @contributor QiHao -->
 <script setup lang="ts">
-import { onScopeDispose, ref } from 'vue'
+import { onMounted, onScopeDispose, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { auth, recoveryQuestions, type RecoveryAnswers } from '../api/auth'
 import { errorText } from '../api/client'
 import { useSession } from '../composables/useSession'
 import { t } from '../i18n/messages'
+import EmailForm from '../components/EmailForm.vue'
 
 const { user, clear } = useSession()
 const router = useRouter()
@@ -16,11 +17,42 @@ const password = ref('')
 const confirmation = ref('')
 const currentPassword = ref('')
 const saved = ref(false)
+const emailStatus = ref<Awaited<ReturnType<typeof auth.emailStatus>>>()
+const statusError = ref('')
+const emailSaved = ref(false)
+const emailPanel = ref<HTMLDetailsElement>()
 type Action = 'profile' | 'password' | 'delete'
 const busy = ref(false)
 const errors = ref<Record<Action, string>>({ profile: '', password: '', delete: '' })
 const controller = new AbortController()
 onScopeDispose(() => controller.abort())
+
+async function loadEmail() {
+  const { signal } = controller
+  statusError.value = ''
+  emailStatus.value = undefined
+  try {
+    const status = await auth.emailStatus(signal)
+    if (!signal.aborted) emailStatus.value = status
+  } catch (error) {
+    if (!signal.aborted) statusError.value = errorText(error)
+  }
+}
+onMounted(loadEmail)
+
+function bindingUpdated() {
+  emailSaved.value = true
+  if (emailPanel.value) emailPanel.value.open = false
+  answers.value = ['', '', '']
+  password.value = confirmation.value = errors.value.password = ''
+  void loadEmail()
+}
+
+async function passwordUpdated() {
+  const username = user.value?.username
+  clear()
+  await router.replace({ name: 'login', state: { resetUsername: username } })
+}
 
 async function submit(action: Action) {
   if (busy.value || !user.value) return
@@ -42,12 +74,12 @@ async function submit(action: Action) {
       bio.value = account.bio
       saved.value = true
     } else {
-      const username = user.value.username
       if (action === 'password') await auth.changePassword(answers.value, password.value, signal)
       else await auth.deleteAccount(currentPassword.value, signal)
       if (signal.aborted) return
+      if (action === 'password') return await passwordUpdated()
       clear()
-      await router.replace({ name: 'login', state: action === 'password' ? { resetUsername: username } : { accountDeleted: true } })
+      await router.replace({ name: 'login', state: { accountDeleted: true } })
     }
   } catch (error) {
     if (!signal.aborted) errors.value[action] = errorText(error)
@@ -71,9 +103,35 @@ async function submit(action: Action) {
         <p v-if="saved" role="status">{{ t('个人资料已保存。') }}</p>
       </form>
     </section>
-    <details class="panel">
+    <section v-if="!emailStatus" class="panel">
+      <h2>{{ t('邮箱') }}</h2>
+      <template v-if="statusError">
+        <p role="alert" class="error">{{ statusError }}</p>
+        <button type="button" @click="loadEmail">{{ t('重试') }}</button>
+      </template>
+      <p v-else role="status" class="meta">{{ t('正在读取邮箱状态…') }}</p>
+    </section>
+    <details v-else ref="emailPanel" class="panel" @toggle="emailSaved = false">
+      <summary>{{ emailStatus.maskedEmail ? t('更改邮箱') : t('绑定邮箱') }}
+        <bdi class="address">{{ emailStatus.maskedEmail || t('未绑定') }}</bdi>
+      </summary>
+      <p v-if="!emailStatus.enabled" role="status" class="meta">{{ t('邮件服务未启用，请联系管理员。') }}</p>
+      <template v-else>
+        <p class="meta">{{ emailStatus.maskedEmail ? t('输入当前密码，分别验证原邮箱和新邮箱。') : t('绑定后，请使用邮箱验证码修改或找回密码。') }}</p>
+        <EmailForm v-model:busy="busy" :action="emailStatus.maskedEmail ? 'change' : 'bind'" @verified="bindingUpdated" />
+      </template>
+    </details>
+    <p v-if="emailSaved" role="status" class="notice">{{ t('邮箱已更新。') }}</p>
+    <details v-if="emailStatus" class="panel">
       <summary>{{ t('修改密码') }}</summary>
-      <form @submit.prevent="submit('password')">
+      <template v-if="emailStatus.maskedEmail">
+        <p v-if="!emailStatus.enabled" class="meta">{{ t('邮件服务未启用，请联系管理员。') }}</p>
+        <template v-else>
+          <p class="meta">{{ t('请验证已绑定的邮箱 {email}。修改成功后，所有设备均需重新登录。', { email: emailStatus.maskedEmail }) }}</p>
+          <EmailForm v-model:busy="busy" action="reset" :masked-email="emailStatus.maskedEmail" @verified="passwordUpdated" />
+        </template>
+      </template>
+      <form v-else @submit.prevent="submit('password')">
         <p class="meta">{{ t('请按注册时的大小写回答三个问题。修改成功后，所有设备均需重新登录。') }}</p>
         <template v-for="(question, index) in recoveryQuestions" :key="question">
           <label :for="'answer-' + index">{{ t(question) }}</label>
@@ -104,6 +162,7 @@ async function submit(action: Action) {
 <style scoped>
 .panel + .panel { margin-top: 1rem; }
 summary { cursor: pointer; font: 600 1.35rem/1.3 var(--serif); }
+.address { margin-inline-start: .5rem; font: 400 .92rem/1.5 system-ui, sans-serif; color: var(--muted); overflow-wrap: anywhere; }
 form { display: grid; gap: .4rem; margin-top: 1rem; }
 label { margin-top: .5rem; font-weight: 600; }
 input, textarea { width: 100%; color: var(--ink); background: var(--surface); border: 1px solid var(--control-line); border-radius: 5px; padding: .55rem .7rem; font: inherit; }
