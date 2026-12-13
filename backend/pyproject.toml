@@ -23,6 +23,7 @@ dependencies = [
     "tabulate[widechars]>=0.10.0",
     "filelock>=4.3.2",
     "pymysql[rsa]>=1.1.1,<2",
+    "email-validator>=2.2,<3",
 ]
 
 [tool.uv]

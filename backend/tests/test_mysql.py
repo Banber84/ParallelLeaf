@@ -49,10 +49,11 @@ BACKEND = Path(__file__).resolve().parents[1]
 @unittest.skipUnless(
     os.getenv("PL_TEST_MYSQL") == "1", "设置 PL_TEST_MYSQL=1 运行独立 MySQL 验收"
 )
-class DatabaseTests(unittest.TestCase):
+class DatabaseCase(unittest.TestCase):
     """每个用例创建专用数据库，结束时仅移除该库。"""
 
     def setUp(self):
+        get_settings.cache_clear()
         db_name = "pl_test_" + uuid.uuid4().hex
         admin = self.enterContext(connect())
         with admin.cursor() as cur:
@@ -68,11 +69,25 @@ class DatabaseTests(unittest.TestCase):
                     "COOKIE_SECURE": "false",
                     "ALLOWED_ORIGIN": "",
                     "MONITOR_TOKEN": "",
+                    "MAIL_MODE": "disabled",
                 },
             )
         )
         get_settings.cache_clear()
         self.addCleanup(get_settings.cache_clear)
+
+    @staticmethod
+    def drop_database(admin, name):
+        """清理本用例创建的随机数据库。"""
+        with admin.cursor() as cur:
+            cur.execute(f"DROP DATABASE {name}")
+
+
+class DatabaseTests(DatabaseCase):
+    """通过独立 HTTP 服务验收现有账号、任务及 Worker。"""
+
+    def setUp(self):
+        super().setUp()
         migrate()
         self.socket = self.enterContext(socket.socket())
         self.socket.bind(("127.0.0.1", 0))
@@ -84,12 +99,6 @@ class DatabaseTests(unittest.TestCase):
         self.auth(self.client, self.credentials)
         self.txt = (FIXTURES / "harbor.txt").read_bytes()
         self.mapping = json.loads((FIXTURES / "harbor-zh.json").read_bytes())
-
-    @staticmethod
-    def drop_database(admin, name):
-        """清理本用例创建的随机数据库。"""
-        with admin.cursor() as cur:
-            cur.execute(f"DROP DATABASE {name}")
 
     def client_device(self):
         """建立独立 Cookie 容器。"""
@@ -691,6 +700,9 @@ class DatabaseTests(unittest.TestCase):
                     "user_sessions",
                     "account_recovery",
                     "account_profiles",
+                    "user_emails",
+                    "email_verifications",
+                    "email_send_limits",
                     "job_uploads",
                     "upload_digests",
                     "translation_jobs",
@@ -716,6 +728,8 @@ class DatabaseTests(unittest.TestCase):
             self.assertTrue(
                 {
                     ("job_chapters", 0, "job_id,chapter_order"),
+                    ("user_emails", 0, "normalized_email"),
+                    ("email_verifications", 0, "user_id,purpose"),
                     ("job_paragraphs", 0, "chapter_id,paragraph_order"),
                     ("job_artifacts", 0, "job_id,format"),
                     ("job_uploads", 0, "id,user_id"),

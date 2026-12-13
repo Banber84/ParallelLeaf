@@ -40,6 +40,21 @@ FastAPI 将账号、会话、预检记录和个人任务保存在 MySQL 8.4。�
 
 升级时先执行 `uv run --locked python -m migrate` 应用尚未执行的编号 SQL，再启动新版 API、Worker 和前端。`005_reading_progress.sql` 和 `006_worker_heartbeats.sql` 分别新增阅读进度表和进程心跳表。已有任务、译文和成品继续可用，旧浏览器的阅读位置在首次打开对应任务时同步。
 
+## 模拟邮件联调
+
+升级时先运行 `uv sync --locked --group dev` 和 `uv run --locked python -m migrate`。`007_account_email.sql` 增加邮箱绑定、验证码和发送限流表。已有账号无需填写邮箱。邮件默认关闭，未绑定账号继续使用安全问题。
+
+在安装了 MySQL 8.4 的机器上，进入 `backend/` 执行以下命令即可从旧库升级开始跑完整的邮箱流程，无需修改本地配置或提供 SMTP 授权码。
+
+```bash
+uv run --locked python run_tests.py
+uv run --locked python run_tests.py --mysql
+```
+
+第二条命令使用临时 MySQL。查看 `_extra/test-reports/mysql.md` 中的表格，或参考[邮箱集成用例](tests/test_mysql_email.py)单步调试。用例在同一个 Python 进程中通过 HTTPX 请求真实的 FastAPI 应用，再通过 `app.state.mailer.receive("Reader@example.com")` 取出模拟邮件。按实际投递地址匹配，读后移除，最多保留 100 封，10 分钟后不可读。不同应用实例的收件箱互相隔离。不要将邮件正文打印到日志或报告。
+
+如需在独立测试库自行调试，在 `backend/.env` 设置 `MAIL_MODE=fixture`，将 `openssl rand -hex 32` 生成的独立随机值写入 `EMAIL_CODE_SECRET`。模拟服务不连接外部邮箱，没有 HTTP 读信接口。验证码、绑定与会话撤销仍写入测试库。绑定后原安全问题改密和找回均不可用，即使关闭模拟服务也不会自动解绑。请使用专用测试账号。请求格式见[邮箱验证与账号找回](../docs/ARCHITECTURE.md#邮箱验证与账号找回)。
+
 ## 管理员监控
 
 在 `backend/.env` 设置 `MONITOR_TOKEN` 并重启 API。建议使用 `openssl rand -hex 32` 生成随机值，留空时默认关闭监控接口。使用以下命令从本机查询，只读取一次时省略 `--watch 5`。

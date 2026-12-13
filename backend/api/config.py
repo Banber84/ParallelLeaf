@@ -9,7 +9,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -49,6 +49,8 @@ class Settings(BaseSettings):
     translation_mode: Literal["deepl", "fixture"] = "deepl"
     deepl_auth_key: SecretStr = SecretStr("")
     monitor_token: SecretStr = SecretStr("")
+    mail_mode: Literal["disabled", "fixture"] = "disabled"
+    email_code_secret: SecretStr = SecretStr("")
     upload_ttl_seconds: int = Field(default=86400, gt=0)
     check_timeout_seconds: int = Field(default=15, gt=0)
     max_epub_expanded_bytes: int = Field(default=64 * 1024 * 1024, gt=0)
@@ -57,6 +59,14 @@ class Settings(BaseSettings):
     # 兼容早期本地配置，分页接口使用架构约定的固定范围。
     default_page_size: int = 20
     max_page_size: int = 100
+
+    @model_validator(mode="after")
+    def validate_mail_secret(self) -> "Settings":
+        """邮件验证启用时要求显式设置独立密钥。"""
+        secret = self.email_code_secret.get_secret_value().strip()
+        if self.mail_mode != "disabled" and len(secret) < 32:
+            raise ValueError("启用邮件验证时 EMAIL_CODE_SECRET 至少需要 32 个字符。")
+        return self
 
 
 @lru_cache

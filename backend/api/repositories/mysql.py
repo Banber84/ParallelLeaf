@@ -32,6 +32,15 @@ _USER_SELECT = """
 """
 
 
+def replace_password(cur, user_id: int, new_password: str) -> None:
+    """在已锁定账号的事务内更新密码，并撤销旧会话和待验证的邮件。"""
+    cur.execute("UPDATE users SET password_hash=%s WHERE id=%s",
+                (hash_password(new_password), user_id))
+    cur.execute("""UPDATE user_sessions SET revoked_at=UTC_TIMESTAMP(6)
+                   WHERE user_id=%s AND revoked_at IS NULL""", (user_id,))
+    cur.execute("DELETE FROM email_verifications WHERE user_id=%s", (user_id,))
+
+
 class MySQLUsers:
     """按原始大小写查找账号，由唯一约束仲裁并发注册。"""
 
@@ -62,7 +71,9 @@ class MySQLUsers:
                 return False
             user_id = user["id"]
             cur.execute("""SELECT answers_hash,failures,blocked_until,UTC_TIMESTAMP(6) AS now
-                           FROM account_recovery WHERE user_id=%s FOR UPDATE""", (user_id,))
+                           FROM account_recovery WHERE user_id=%s AND NOT EXISTS
+                           (SELECT 1 FROM user_emails WHERE user_id=%s) FOR UPDATE""",
+                        (user_id, user_id))
             row = cur.fetchone()
             if not row:
                 return False
@@ -72,10 +83,7 @@ class MySQLUsers:
             cur.execute("UPDATE account_recovery SET failures=%s,blocked_until=%s WHERE user_id=%s",
                         (record.failures, record.blocked_until, user_id))
             if matched:
-                cur.execute("UPDATE users SET password_hash=%s WHERE id=%s",
-                            (hash_password(new_password), user_id))
-                cur.execute("""UPDATE user_sessions SET revoked_at=UTC_TIMESTAMP(6)
-                               WHERE user_id=%s AND revoked_at IS NULL""", (user_id,))
+                replace_password(cur, user_id, new_password)
             return matched
 
     def update_profile(self, user_id, nickname, bio):

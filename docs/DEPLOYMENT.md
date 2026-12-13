@@ -38,6 +38,12 @@ docker compose config --quiet
 docker compose up -d --no-deps worker
 ```
 
+## 邮箱功能联调
+
+升级先应用 `007_account_email.sql`。保持默认 `MAIL_MODE=disabled` 即可兼容原有部署，邮件写接口返回 `503 MAIL_DISABLED`。当前版本没有接入真实 SMTP，公网环境不要启用模拟收件箱。
+
+仅在隔离环境下可在根目录 `.env` 设置 `MAIL_MODE=fixture` 和独立的 `EMAIL_CODE_SECRET`（用 `openssl rand -hex 32` 生成）。Compose 仅向 API 注入这两项。模拟邮件只在当前 API 进程的内存中可读，重启后丢失。完整流程使用[进程内联调](../backend/README.md#模拟邮件联调)。
+
 ## 阅读进度与管理员监控
 
 启动新版服务前确认 `migrate` 已应用或核对 `005_reading_progress.sql` 与 `006_worker_heartbeats.sql`。在旧设备上打开已有任务后，再用相同账号在第二台设备检查阅读位置和语言模式。历史任务无需重新翻译。

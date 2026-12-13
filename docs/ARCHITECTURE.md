@@ -141,6 +141,8 @@ stateDiagram-v2
 erDiagram
     USERS ||--o| ACCOUNT_PROFILES : 填写
     USERS ||--o| ACCOUNT_RECOVERY : 配置
+    USERS ||--o| USER_EMAILS : 绑定
+    USERS ||--o{ EMAIL_VERIFICATIONS : 验证
     USERS ||--o{ USER_SESSIONS : 创建
     USERS ||--o{ JOB_UPLOADS : 上传
     USERS ||--o{ TRANSLATION_JOBS : 拥有
@@ -171,6 +173,25 @@ erDiagram
         varchar answers_hash
         tinyint failures
         datetime blocked_until
+    }
+    USER_EMAILS {
+        bigint user_id PK, FK
+        varchar email
+        varchar normalized_email UK
+        datetime verified_at
+    }
+    EMAIL_VERIFICATIONS {
+        bigint user_id PK, FK
+        varchar purpose PK
+        varchar email
+        binary code_hash
+        tinyint attempts
+        datetime expires_at
+    }
+    EMAIL_SEND_LIMITS {
+        binary scope_hash PK
+        json sent_at
+        datetime expires_at
     }
     USER_SESSIONS {
         binary token_hash PK
@@ -244,6 +265,9 @@ erDiagram
 | `users` 账号 | `id BIGINT UNSIGNED`，`username VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin`，`password_hash VARCHAR(255)`，`created_at DATETIME(6)`。用户名按原始大小写写入唯一列。 | FastAPI 在注册时写入。 |
 | `account_profiles` 个人资料 | `user_id BIGINT UNSIGNED` 主键及外键，无默认值。`nickname VARCHAR(64)` 和 `bio VARCHAR(300)` 默认空字符串。三列均不可空。 | 首次保存时创建，随后按账号覆盖。尚未保存资料的账号读取为空字符串，注销时级联删除。 |
 | `account_recovery` 找回资料 | `user_id BIGINT UNSIGNED` 主键及外键、`answers_hash VARCHAR(255)` 均无默认值。`failures TINYINT UNSIGNED` 默认 0。`blocked_until DATETIME(6)` 可空，默认 NULL。 | 注册时与账号一起创建。找回时更新次数与冷却时间。 |
+| `user_emails` 已验证邮箱 | 所有列不可空。`user_id BIGINT UNSIGNED` 为主键兼外键，`email VARCHAR(254)` 保存实际收件地址，均无默认值。`normalized_email VARCHAR(254)` 自动生成全小写唯一键，`verified_at DATETIME(6)` 默认为当前时间。 | API 验证通过后绑定，换绑时覆盖并刷新时间。解绑时删除，注销时级联删除。 |
+| `email_verifications` 待验证凭据 | 所有列不可空。外键 `user_id BIGINT UNSIGNED` 与 `purpose VARCHAR(24)` 组成主键。`email VARCHAR(254)`、`code_hash BINARY(32)`、`expires_at DATETIME(6)` 和主键均无默认值。`attempts TINYINT UNSIGNED` 默认 0。 | 申请时写入或覆盖，校验错误时递增。变更绑定或密码时在同一事务删除该账号所有验证码，注销时级联删除。 |
+| `email_send_limits` 发送频率 | 所有列不可空，无默认值。主键 `scope_hash BINARY(32)` 是来源或邮箱的带密钥摘要，`sent_at JSON` 保存窗口内的 Unix 秒时间戳数组，`expires_at DATETIME(6)` 标记窗口到期。 | 请求发信时锁定并更新。与账号无外键关联。后续发信前按到期时间分批清除过期凭据和限流记录。 |
 | `user_sessions` 登录会话 | `token_hash BINARY(32)`，`user_id BIGINT UNSIGNED`，`created_at`、`expires_at`、`revoked_at`。`revoked_at` 可空，空值表示尚未撤销。 | FastAPI 登录时创建，退出时撤销。 |
 | `upload_digests` 原书摘要 | `upload_id CHAR(36)` 主键及外键，`sha256 BINARY(32)` 有普通索引。两列不可空，无默认值。 | 上传通过预检时与原书记录一起登记，旧上传由迁移从共享卷补录，删除上传时级联清理。 |
 | `job_uploads` 已预检上传 | `id CHAR(36)`，`user_id BIGINT UNSIGNED`，`original_filename VARCHAR(255)`，`source_storage_key VARCHAR(255)`，`input_format VARCHAR(4)`，`size_bytes BIGINT UNSIGNED`，`created_at`，`expires_at`。`expires_at` 用于限制首次创建任务的时间。 | FastAPI 在检查通过且原书保存后创建。清理过程移除已到期且未使用的上传。 |
@@ -293,6 +317,21 @@ erDiagram
 
 注销时锁定当前账号并核对密码，在同一事务中移除个人资料、安全问题摘要、会话、上传和任务及其章段与成品记录。事务提交后清理原书文件及本人各任务的成品目录。进程中断或磁盘异常遗留的文件由已有的停写巡检清理。
 
+### 邮箱验证与账号找回
+
+- `007_account_email.sql` 仅增加表。已有账号默认未绑定，继续按安全问题找回。绑定后，原 `POST /auth/reset-password` 与 `POST /auth/me/password` 返回 `400 RECOVERY_FAILED`，即使邮件开关关闭也不能绕过验证。解绑后可重新使用安全问题。注册、登录、资料、会话响应保持原字段。
+- 用 `email-validator` 校验单个地址，移除首尾空白，域名转换为 ASCII，不允许显示名或国际化邮箱本地部分。按完整地址小写判重，不合并点号或加号别名。找回时仅投递到数据库内已验证的原地址。
+- 申请和确认绑定变更时都需当前会话及密码。`action` 为 `bind`、`change` 或 `unbind`。绑定和换绑传目标 `email`，解绑省略。原邮箱由服务端确定。确认时 `code` 填目标邮箱验证码，解绑时填原邮箱验证码。仅换绑同时要求 `old_code`。变更后通知原邮箱。
+- 用途为 `bind`、`change_old`、`change_new`、`unbind` 和 `reset_password`。验证码是 6 位数字字符串，有效期 10 分钟。按账号、用途、实际地址及验证码计算 HMAC-SHA256。重发覆盖同用途记录，错误 5 次后失效。锁定账号后校验，失败次数保留，成功后随业务写入一起消费。邮件重置后所有会话失效并发送通知。
+- 每个邮箱 60 秒内最多 1 封，每小时 5 封，每天 15 封。每个来源 IP 每小时 20 封。按申请的地址数占用额度，换绑占两封。公开申请使用 FastAPI 后台任务，先返回空响应，未知地址或超限时不投递。来源取 ASGI 客户端地址，反向代理未传递可信客户端地址时可能共享额度。
+- 默认关闭发信。模拟模式只用于隔离测试，邮件保留在当前进程内，不向浏览器公开验证码。详见[后端联调说明](../backend/README.md#模拟邮件联调)。
+
+向 `POST /api/v1/auth/me/email/code` 发送以下 JSON 申请绑定，确认时在相同字段上增加 `code` 并提交至 `PUT /api/v1/auth/me/email`。
+
+```json
+{"action":"bind","email":"reader@example.com","password":"Example123"}
+```
+
 ### 会话与授权
 
 - 登录成功后返回 `pl_session` Cookie，生产环境设置 `HttpOnly`、`Secure`、`SameSite=Lax` 和 `Path=/`。Cookie 保存随机会话令牌，数据库仅保存令牌的 SHA-256 摘要。密码字段保存 Argon2id 哈希。
@@ -309,6 +348,12 @@ erDiagram
 | `PUT /auth/me/profile` | 当前会话，JSON `nickname`、`bio`。 | `200`，返回更新后的用户信息。两个字段去除首尾空白，可传空串清除。 |
 | `POST /auth/me/password` | 当前会话，JSON `answers`、`new_password`。 | `204`，撤销全部会话并清除当前 Cookie。与找回密码共用失败次数和冷却时间。 |
 | `DELETE /auth/me` | 当前会话，JSON `password`。 | `204`，永久删除本人账号并清除 Cookie。密码错误返回 `400 INVALID_CURRENT_PASSWORD`。 |
+| `GET /auth/me/email` | 当前会话。 | `200`，例如 `{"enabled":true,"masked_email":"r***@example.com"}`。未绑定时地址为 `null`。 |
+| `POST /auth/me/email/code` | 当前会话，JSON `action`、`password` 和按操作提供的 `email`。 | `202` 空响应。 |
+| `PUT /auth/me/email` | 当前会话，申请字段加 `code`，换绑还需 `old_code`。 | `204`，更新绑定关系。 |
+| `POST /auth/email/reset-password/code` | JSON `email`。 | `202`，向已绑定地址发送重置验证码。 |
+| `POST /auth/email/reset-password` | JSON `email`、`code`、`new_password`。 | `204`，撤销全部会话。 |
+| `POST /auth/email/username` | JSON `email`。 | `202`，仅在邮件中返回原用户名。 |
 | `POST /auth/logout` | 当前会话 Cookie。 | `204`，撤销当前会话并清除 Cookie。 |
 | `GET /auth/me` | 当前会话 Cookie。 | `200`，`{user_id, username, nickname, bio}`。用于页面恢复登录状态。 |
 | `POST /job-uploads` | `multipart/form-data`，字段为 `file`。 | `201`，`{upload_id, original_filename, input_format, expires_at}`。 |
@@ -384,6 +429,10 @@ API 仅验证独立的 `MONITOR_TOKEN`，普通会话和查询参数不授予监
 | 阅读位置无对应章段 | `422` | `READING_POSITION_INVALID`。 |
 | 其他设备已保存进度 | `409` | `READING_PROGRESS_CONFLICT`。重新打开并读取最新位置。 |
 | 监控未启用或令牌无效 | `404` 或 `401` | `MONITOR_DISABLED` 或 `MONITOR_UNAUTHORIZED`。 |
+| 邮件功能关闭 | `503` | `MAIL_DISABLED`，状态查询仍可用。 |
+| 验证码错误、过期、已使用或对应账号不存在 | `400` | `EMAIL_VERIFICATION_FAILED`。 |
+| 账号绑定状态不符或目标地址已被绑定 | `409` | `EMAIL_BINDING_CONFLICT`。 |
+| 绑定操作发送过于频繁 | `429` | `EMAIL_RATE_LIMITED`，稍后重试。 |
 | 用户名已注册 | `409` | `USERNAME_TAKEN`。 |
 | 注册用户名或密码不符合规则 | `422` | `INVALID_USERNAME` 或 `INVALID_PASSWORD`。注册页在对应字段旁显示提示。 |
 | 任务未成功或无法重试 | `409` | `JOB_NOT_READY` 或 `JOB_NOT_RETRYABLE`。前端可刷新详情。 |
