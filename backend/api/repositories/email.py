@@ -95,6 +95,12 @@ class Challenge:
             (self.user_id, self.purpose, self.email, digest, self.email, digest),
         )
 
+    def discard(self, cur, digest: bytes) -> None:
+        """发信失败时只撤销本次凭据，保留并发重发产生的新凭据。"""
+        cur.execute("""DELETE FROM email_verifications
+                       WHERE user_id=%s AND purpose=%s AND email=%s AND code_hash=%s""",
+                    (self.user_id, self.purpose, self.email, digest))
+
     def verify(self, cur, digest: bytes) -> bool:
         """调用方须持有用户行锁。校验失败也应提交错误次数。"""
         cur.execute(

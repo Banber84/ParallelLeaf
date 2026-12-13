@@ -40,9 +40,19 @@ docker compose up -d --no-deps worker
 
 ## 邮箱功能联调
 
-升级先应用 `007_account_email.sql`。保持默认 `MAIL_MODE=disabled` 即可兼容原有部署，邮件写接口返回 `503 MAIL_DISABLED`。当前版本没有接入真实 SMTP，公网环境不要启用模拟收件箱。
+升级先应用 `007_account_email.sql`。保持默认 `MAIL_MODE=disabled` 即可兼容原有部署，邮件写接口返回 `503 MAIL_DISABLED`。已有绑定的账号关闭发信后无法使用邮箱找回密码。
 
-仅在隔离环境下可在根目录 `.env` 设置 `MAIL_MODE=fixture` 和独立的 `EMAIL_CODE_SECRET`（用 `openssl rand -hex 32` 生成）。Compose 仅向 API 注入这两项。模拟邮件只在当前 API 进程的内存中可读，重启后丢失。完整流程使用[进程内联调](../backend/README.md#模拟邮件联调)。
+接入个人 163 邮箱时，按[后端投递说明](../backend/README.md#163-邮箱投递)将 `MAIL_MODE=smtp`、`EMAIL_CODE_SECRET`、`SMTP_USERNAME`、`SMTP_PASSWORD` 和 `SMTP_TIMEOUT_SECONDS` 写入**仓库根目录**的 `.env`。授权码与验证码密钥使用不同的值。Compose 只向 API 容器注入邮件配置，服务器需能访问 `smtp.163.com:465`。在仓库根目录运行以下命令更新服务并检查认证。
+
+```bash
+docker compose config --quiet
+docker compose up -d --build api
+docker compose exec api python -m api.smtp_mail
+```
+
+需验证真实投递时，可显式运行 `docker compose exec api python -m api.smtp_mail --send-to-self` 向发件邮箱自身发送一封邮件。避免在共享终端打印完整的 Compose 配置或授权码。
+
+仅在隔离环境下可在根目录 `.env` 设置 `MAIL_MODE=fixture` 和独立的 `EMAIL_CODE_SECRET`（用 `openssl rand -hex 32` 生成）。公网环境不要使用模拟收件箱。模拟邮件只在当前 API 进程的内存中可读，重启后丢失。完整流程使用[进程内联调](../backend/README.md#模拟邮件联调)。
 
 ## 阅读进度与管理员监控
 

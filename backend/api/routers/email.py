@@ -48,9 +48,11 @@ def request_code(payload: BindingRequest, user: CurrentUser, ip: ClientIP, maile
 
 
 @router.put("/me/email", status_code=204)
-def confirm(payload: ConfirmBinding, user: CurrentUser, mailer: Sender) -> Response:
+def confirm(
+    payload: ConfirmBinding, user: CurrentUser, mailer: Sender, tasks: BackgroundTasks
+) -> Response:
     """验证当前密码和验证码后提交绑定变更。"""
-    email_service.confirm_binding(user.id, payload, mailer)
+    email_service.confirm_binding(user.id, payload, mailer, tasks)
     return Response(status_code=204)
 
 
@@ -61,9 +63,9 @@ def reset_code(payload: RecoveryEmail, tasks: BackgroundTasks, ip: ClientIP, mai
 
 
 @router.post("/email/reset-password", status_code=204)
-def reset_password(payload: EmailReset, mailer: Sender) -> Response:
+def reset_password(payload: EmailReset, mailer: Sender, tasks: BackgroundTasks) -> Response:
     """验证邮箱并重置密码，成功后要求重新登录。"""
-    email_service.reset_password(payload, mailer)
+    email_service.reset_password(payload, mailer, tasks)
     return Response(status_code=204)
 
 

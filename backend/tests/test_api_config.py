@@ -66,12 +66,15 @@ class ConfigurationTests(unittest.TestCase):
             "DEEPL_AUTH_KEY": "test-api-key",
             "MONITOR_TOKEN": "test-monitor-value",
             "EMAIL_CODE_SECRET": "test-email-secret",
+            "SMTP_USERNAME": "sender@163.com",
+            "SMTP_PASSWORD": "test-authorization-code",
         }
 
         def failing_check():
             raise RuntimeError(
                 f"模拟连接失败 {values['DEEPL_AUTH_KEY']} {values['MONITOR_TOKEN']}\n"
                 f"邮件密钥 {values['EMAIL_CODE_SECRET']}\n"
+                f"发信配置 {values['SMTP_USERNAME']} {values['SMTP_PASSWORD']}\n"
                 "MYSQL_ROOT_PASSWORD=root-example\n"
                 "配置无效 [input_value='input-example', input_type=str]"
             )
@@ -88,6 +91,6 @@ class ConfigurationTests(unittest.TestCase):
         self.check("终端与报告内容相同", output.getvalue().startswith(report), True)
         for label, content in (("报告", report), ("终端", output.getvalue())):
             self.check(f"{label}保留失败原因", "模拟连接失败" in content, True)
-            for value in ("test-api-key", "test-pwd", "root-example", "input-example", "test-monitor-value", "test-email-secret"):
+            for value in (*values.values(), "test-pwd", "root-example", "input-example"):
                 self.assertNotIn(value, content)
             self.check(f"{label}标记已隐藏的值", content.count("[已隐藏]") >= 5, True)

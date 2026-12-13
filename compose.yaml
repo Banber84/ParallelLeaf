@@ -51,6 +51,9 @@ services:
       MONITOR_TOKEN: "${MONITOR_TOKEN:-}"
       MAIL_MODE: "${MAIL_MODE:-disabled}"
       EMAIL_CODE_SECRET: "${EMAIL_CODE_SECRET:-}"
+      SMTP_USERNAME: "${SMTP_USERNAME:-}"
+      SMTP_PASSWORD: "${SMTP_PASSWORD:-}"
+      SMTP_TIMEOUT_SECONDS: "${SMTP_TIMEOUT_SECONDS:-10}"
     volumes:
       - books:/data/books
     depends_on:

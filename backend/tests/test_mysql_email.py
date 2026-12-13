@@ -17,6 +17,7 @@ import httpx
 
 from api.config import get_settings
 from api.database import transaction
+from api.errors import MailDeliveryError
 from api.main import create_app
 from migrate import migrate
 from tests.test_mysql import BACKEND, DatabaseCase
@@ -200,6 +201,45 @@ class EmailTests(DatabaseCase, unittest.IsolatedAsyncioTestCase):
             self.assertEqual(reply.status_code, 202)
         self.assertIsNotNone(self.inbox.receive(self.email))
         self.assertIsNone(self.inbox.receive(self.email))
+
+    async def test_mail_delivery_failure(self):
+        """换绑投递部分失败时撤销两份凭据，公开找回仍统一受理"""
+        await self.bind()
+        change = {**self.binding, "action": "change", "email": "other@example.com"}
+        error = MailDeliveryError("模拟投递失败")
+        with (patch.object(self.inbox, "send", side_effect=[None, error]),
+              self.assertLogs("api.services.email_service", level="WARNING") as logs):
+            reply = await self.client.post("me/email/code", json=change)
+        self.check("第二封投递失败", reply, 503)
+        self.assertEqual(reply.json()["error"]["code"], "MAIL_DELIVERY_FAILED")
+        self.assertNotIn(self.email, str(logs.output))
+        with transaction() as cur:
+            cur.execute("SELECT purpose FROM email_verifications")
+            self.assertFalse(cur.fetchall())
+        self.check("失败后仍限制重发频率", await self.client.post("me/email/code", json=change), 429)
+        for path in ("email/reset-password/code", "email/username"):
+            self.cooldown()
+            with (patch.object(self.inbox, "send", side_effect=error),
+                  self.assertLogs("api.services.email_service", level="WARNING")):
+                reply = await self.client.post(path, json={"email": self.email})
+            self.check("公开请求不泄露投递结果", reply, 202)
+            self.assertFalse(reply.content)
+        with transaction() as cur:
+            cur.execute("SELECT purpose FROM email_verifications")
+            self.assertFalse(cur.fetchall())
+
+    async def test_notification_failure(self):
+        """密码重置已提交，通知失败不改变结果"""
+        await self.bind()
+        await self.client.post("email/reset-password/code", json={"email": self.email})
+        reset = {"email": self.email, "code": self.code(self.email), "new_password": "Another123"}
+        with (patch.object(self.inbox, "send", side_effect=MailDeliveryError("模拟超时")),
+              self.assertLogs("api.services.email_service", level="WARNING")):
+            reply = await self.client.post("email/reset-password", json=reset)
+        self.check("重置成功", reply, 204)
+        self.check("会话仍已撤销", await self.client.get("me"), 401)
+        updated = {**self.credentials, "password": reset["new_password"]}
+        self.check("新密码可登录", await self.client.post("login", json=updated), 200)
 
     async def test_ownership_and_cleanup(self):
         """验证码隔离、邮箱唯一性与注销级联清理"""

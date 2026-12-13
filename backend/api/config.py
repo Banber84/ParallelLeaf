@@ -9,6 +9,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from email_validator import EmailNotValidError, validate_email
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -49,7 +50,10 @@ class Settings(BaseSettings):
     translation_mode: Literal["deepl", "fixture"] = "deepl"
     deepl_auth_key: SecretStr = SecretStr("")
     monitor_token: SecretStr = SecretStr("")
-    mail_mode: Literal["disabled", "fixture"] = "disabled"
+    mail_mode: Literal["disabled", "fixture", "smtp"] = "disabled"
+    smtp_username: str = Field(default="", repr=False)
+    smtp_password: SecretStr = SecretStr("")
+    smtp_timeout_seconds: int = Field(default=10, ge=1, le=30)
     email_code_secret: SecretStr = SecretStr("")
     upload_ttl_seconds: int = Field(default=86400, gt=0)
     check_timeout_seconds: int = Field(default=15, gt=0)
@@ -61,11 +65,25 @@ class Settings(BaseSettings):
     max_page_size: int = 100
 
     @model_validator(mode="after")
-    def validate_mail_secret(self) -> "Settings":
-        """邮件验证启用时要求显式设置独立密钥。"""
+    def validate_mail_settings(self) -> "Settings":
+        """启用邮件时校验独立密钥，真实投递还需个人 163 邮箱及授权码。"""
         secret = self.email_code_secret.get_secret_value().strip()
         if self.mail_mode != "disabled" and len(secret) < 32:
             raise ValueError("启用邮件验证时 EMAIL_CODE_SECRET 至少需要 32 个字符。")
+        if self.mail_mode == "smtp":
+            try:
+                sender = validate_email(self.smtp_username.strip(), check_deliverability=False,
+                                        allow_smtputf8=False)
+            except EmailNotValidError:
+                raise ValueError("SMTP_USERNAME 必须为完整的 163 邮箱地址。") from None
+            if sender.domain != "163.com":
+                raise ValueError("SMTP_USERNAME 仅支持个人 @163.com 邮箱。")
+            self.smtp_username = sender.ascii_email
+            password = self.smtp_password.get_secret_value()
+            if not password.isascii() or not password.isprintable() or not password.strip():
+                raise ValueError("请在 SMTP_PASSWORD 中设置有效的 163 客户端授权码。")
+            if password == secret:
+                raise ValueError("EMAIL_CODE_SECRET 必须与 SMTP_PASSWORD 分开设置。")
         return self
 
 

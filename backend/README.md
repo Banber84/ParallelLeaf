@@ -40,6 +40,30 @@ FastAPI 将账号、会话、预检记录和个人任务保存在 MySQL 8.4。�
 
 升级时先执行 `uv run --locked python -m migrate` 应用尚未执行的编号 SQL，再启动新版 API、Worker 和前端。`005_reading_progress.sql` 和 `006_worker_heartbeats.sql` 分别新增阅读进度表和进程心跳表。已有任务、译文和成品继续可用，旧浏览器的阅读位置在首次打开对应任务时同步。
 
+## 163 邮箱投递
+
+先应用 `007_account_email.sql`，本次 SMTP 接入无需追加迁移。登录[网易 163 邮箱](https://mail.163.com/)，在设置中开启 IMAP/SMTP 或 POP3/SMTP 服务，获取客户端授权码。使用专用的个人 `@163.com` 地址。设置步骤可参考[网易邮箱授权码说明](https://consumer.huawei.com/cn/support/content/zh-cn00406699/)。
+
+在 `backend/.env` 填写以下配置。用 `openssl rand -hex 32` 生成一次独立的 `EMAIL_CODE_SECRET`，已有密钥可以沿用。`SMTP_PASSWORD` 填客户端授权码，请勿填写网页登录密码。不要把真实配置加入 Git。
+
+```dotenv
+MAIL_MODE=smtp
+EMAIL_CODE_SECRET=
+SMTP_USERNAME=
+SMTP_PASSWORD=
+SMTP_TIMEOUT_SECONDS=10
+```
+
+在 `backend/` 运行以下命令验证连接和登录。该命令不发送邮件，也不读写业务数据库。
+
+```bash
+uv run --locked python -m api.smtp_mail
+```
+
+需要测试收件时，执行 `uv run --locked python -m api.smtp_mail --send-to-self`。此命令会向发件账号自身发送一封测试邮件。服务器接受后仍需核对收件箱或垃圾邮件。认证失败时检查服务开关、账号和授权码。连接失败时检查本机到 `smtp.163.com:465` 的出站网络、系统时间和可信根证书。
+
+修改配置后重启 API。使用测试账号登录并按[接口约定](../docs/ARCHITECTURE.md#邮箱验证与账号找回)申请绑定，输入真实收件箱内的验证码。绑定后旧安全问题入口停用，关闭发信不会解除绑定。当前页面尚未提供邮箱操作入口，建议先用测试账号联调。
+
 ## 模拟邮件联调
 
 升级时先运行 `uv sync --locked --group dev` 和 `uv run --locked python -m migrate`。`007_account_email.sql` 增加邮箱绑定、验证码和发送限流表。已有账号无需填写邮箱。邮件默认关闭，未绑定账号继续使用安全问题。

@@ -6,17 +6,22 @@
 """处理绑定与找回流程，邮件仅在数据库事务成功后交给发送器。"""
 
 import hmac
+import logging
 import secrets
 from typing import Protocol
 
+from fastapi import BackgroundTasks
+
 from api.config import get_settings
 from api.database import transaction
-from api.errors import ApiError, ErrorCode
+from api.errors import ApiError, ErrorCode, MailDeliveryError
 from api.repositories import email as store
 from api.repositories.email import Challenge
 from api.repositories.mysql import replace_password
 from api.schemas.email import BindingRequest, ConfirmBinding, EmailReset, EmailStatus
 from api.validation import validate_password
+
+logger = logging.getLogger(__name__)
 
 
 class Mailer(Protocol):
@@ -60,6 +65,27 @@ def _send_code(mailer: Mailer, challenge: Challenge, code: str) -> None:
                 f"用于{label}的验证码为 {code}，10 分钟内有效。请勿转发。如非本人操作，请忽略。")
 
 
+def _deliver_codes(mailer: Mailer, deliveries: list[tuple[Challenge, str]]) -> bool:
+    try:
+        for challenge, code in deliveries:
+            _send_code(mailer, challenge, code)
+    except MailDeliveryError as exc:
+        logger.warning("验证码投递失败。%s", exc)
+        # 换绑时任一投递失败，两份凭据都要撤销，发送限额仍保留。
+        with transaction() as cur:
+            for challenge, code in deliveries:
+                challenge.discard(cur, _code_digest(challenge, code))
+        return False
+    return True
+
+
+def _send_notice(mailer: Mailer, recipient: str, subject: str, body: str) -> None:
+    try:
+        mailer.send(recipient, subject, body)
+    except MailDeliveryError as exc:
+        logger.warning("账号提醒投递失败。%s", exc)
+
+
 def _verification_failed() -> ApiError:
     return ApiError(400, ErrorCode.EMAIL_VERIFICATION_FAILED, "验证码错误或已失效。")
 
@@ -86,11 +112,13 @@ def request_binding(user_id: int, payload: BindingRequest, ip: str, mailer: Mail
         checks = _binding_checks(user_id, payload, current)
         _reserve(cur, ip, [item.email for item in checks])
         deliveries = [(item, _issue(cur, item)) for item in checks]
-    for challenge, code in deliveries:
-        _send_code(mailer, challenge, code)
+    if not _deliver_codes(mailer, deliveries):
+        raise ApiError(503, ErrorCode.MAIL_DELIVERY_FAILED, "验证码发送失败，请稍后重新申请。")
 
 
-def confirm_binding(user_id: int, payload: ConfirmBinding, mailer: Mailer) -> None:
+def confirm_binding(
+    user_id: int, payload: ConfirmBinding, mailer: Mailer, tasks: BackgroundTasks
+) -> None:
     """确认所有验证码后更新绑定关系，换绑或解绑后通知原邮箱。"""
     with store.binding_transaction(user_id, payload.password, payload.action, payload.email) as (cur, current):
         checks = _binding_checks(user_id, payload, current)
@@ -108,7 +136,8 @@ def confirm_binding(user_id: int, payload: ConfirmBinding, mailer: Mailer) -> No
     if not valid:
         raise _verification_failed()
     if current:
-        mailer.send(current, "ParallelLeaf 邮箱变更通知", "该邮箱已解除绑定。如非本人操作，请及时检查账号。")
+        tasks.add_task(_send_notice, mailer, current, "ParallelLeaf 邮箱变更通知",
+                       "该邮箱已解除绑定。如非本人操作，请及时检查账号。")
 
 
 def request_recovery(email: str, ip: str, mailer: Mailer, *, username: bool) -> None:
@@ -128,13 +157,13 @@ def request_recovery(email: str, ip: str, mailer: Mailer, *, username: bool) -> 
             return
         raise
     if username:
-        mailer.send(owner["email"], "ParallelLeaf 用户名提醒",
-                    f"您的用户名为 {owner['username']}，登录时请保留大小写。")
+        _send_notice(mailer, owner["email"], "ParallelLeaf 用户名提醒",
+                     f"您的用户名为 {owner['username']}，登录时请保留大小写。")
     else:
-        _send_code(mailer, challenge, code)
+        _deliver_codes(mailer, [(challenge, code)])
 
 
-def reset_password(payload: EmailReset, mailer: Mailer) -> None:
+def reset_password(payload: EmailReset, mailer: Mailer, tasks: BackgroundTasks) -> None:
     """在同一事务内消费验证码、修改密码并撤销所有设备的会话。"""
     validate_password(payload.new_password)
     with transaction() as cur:
@@ -147,4 +176,5 @@ def reset_password(payload: EmailReset, mailer: Mailer) -> None:
             replace_password(cur, owner["id"], payload.new_password)
     if not valid:
         raise _verification_failed()
-    mailer.send(owner["email"], "ParallelLeaf 密码已重置", "您的密码已重置，所有设备需要重新登录。")
+    tasks.add_task(_send_notice, mailer, owner["email"], "ParallelLeaf 密码已重置",
+                   "您的密码已重置，所有设备需要重新登录。")
