@@ -15,6 +15,8 @@ const chapter = ref(1)
 const page = ref(1)
 const showEnglish = ref(true)
 const showChinese = ref(true)
+const tools = ref<HTMLElement>()
+const languages = ref<HTMLElement>()
 const article = ref<HTMLElement>()
 let paragraph = 1
 let disposed = false
@@ -25,14 +27,24 @@ function savePosition() {
   const language = !showEnglish.value ? 'zh' : !showChinese.value ? 'en' : 'both'
   remember({ chapter: data.value.chapter, paragraph, language })
 }
-function saveVisibleParagraph() {
-  clearTimeout(scrollTimer)
-  scrollTimer = undefined
+function toolbarHeight() {
+  // 窄屏下工具栏使用 display: contents，只有语言选项吸顶。
+  return tools.value?.offsetHeight || languages.value?.offsetHeight || 0
+}
+function visibleParagraph() {
   if (!article.value || loading.value) return
-  const anchor = window.innerHeight * 0.25
+  // 以工具栏下第一行正文为准，忽略上一段末尾的留白。
+  const anchor = toolbarHeight() + 24
   const first = Array.from(article.value.querySelectorAll<HTMLElement>('[data-paragraph]'))
     .find(el => el.getBoundingClientRect().bottom > anchor)
   if (!first || first.getBoundingClientRect().top >= window.innerHeight) return
+  return first
+}
+function saveVisibleParagraph() {
+  clearTimeout(scrollTimer)
+  scrollTimer = undefined
+  const first = visibleParagraph()
+  if (!first) return
   paragraph = Number(first.dataset.paragraph)
   savePosition()
 }
@@ -40,7 +52,20 @@ function onScroll() {
   clearTimeout(scrollTimer)
   scrollTimer = setTimeout(saveVisibleParagraph, 400)
 }
-watch([showEnglish, showChinese], savePosition, { flush: 'sync' })
+watch([showEnglish, showChinese], async () => {
+  // 单双语切换会改变前面各段的高度，排版后让当前段落留在原处。
+  const first = visibleParagraph()
+  const top = first?.getBoundingClientRect().top
+  if (first) paragraph = Number(first.dataset.paragraph)
+  savePosition()
+  if (!first || top === undefined) return
+  await nextTick()
+  if (!article.value?.contains(first)) return
+  const rect = first.getBoundingClientRect()
+  // 长段落切成单语后可能只剩几行，至少保留段末一行可读。
+  const shift = rect.top - Math.max(top, toolbarHeight() + 48 - rect.height)
+  if (shift) window.scrollBy(0, shift)
+})
 const loading = ref(true)
 const error = ref('')
 const heading = ref<HTMLElement>()
@@ -82,6 +107,7 @@ async function load(nextChapter: number, nextPage: number, focus = true, anchor?
     savePosition()
     await nextTick()
     if (controller.signal.aborted) return
+    article.value?.style.setProperty('--reader-clearance', toolbarHeight() + 'px')
     if (focus) heading.value?.focus()
     if (paragraph !== first) {
       article.value?.querySelector<HTMLElement>(`[data-paragraph="${paragraph}"]`)?.scrollIntoView?.({ block: 'start' })
@@ -119,8 +145,8 @@ onScopeDispose(() => {
 </script>
 <template>
   <section class="reader panel">
-    <div class="reader-tools"><h2><BookOpen :size="21" />{{ t('双语预览') }}</h2>
-      <div v-if="data" class="reader-languages">
+    <div ref="tools" class="reader-tools"><h2><BookOpen :size="21" />{{ t('双语预览') }}</h2>
+      <div v-if="data" ref="languages" class="reader-languages">
         <label><input v-model="showEnglish" type="checkbox" :disabled="!showChinese">{{ t('显示英文') }}</label>
         <label><input v-model="showChinese" type="checkbox" :disabled="!showEnglish">{{ t('显示中文') }}</label>
       </div>

@@ -1,8 +1,9 @@
 <!-- @contributor QiHao -->
 <script setup lang="ts">
-import { computed, nextTick, onScopeDispose, ref, watch } from 'vue'
+import { computed, inject, nextTick, onScopeDispose, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useShelfTree } from '../composables/useShelfTree'
+import { returningToUpload } from '../composables/useJobLeafTransition'
 import HistoryTree from './HistoryTree.vue'
 import WritingLeaf from './WritingLeaf.vue'
 
@@ -10,8 +11,11 @@ const emit = defineEmits<{ assigned: [jobId: string, branch: number] }>()
 const route = useRoute()
 const { branches, colored, trashed, nextBranch, markCreated, ensureLoaded } = useShelfTree()
 const upload = computed(() => route.path === '/jobs/new')
+const waitingForLeaf = inject(returningToUpload)
+const showDraft = computed(() => upload.value && !waitingForLeaf?.value)
 const withTree = computed(() => upload.value || route.name === 'settings' || route.name === 'account')
 const artwork = ref<HTMLElement>()
+const departure = ref<{ left: string; top: string; width: string }>()
 const preparing = ref(false)
 const carrying = ref('')
 const created = ref('')
@@ -23,6 +27,7 @@ watch(withTree, visible => { if (visible) void ensureLoaded() }, { immediate: tr
 
 function reset() {
   preparing.value = false
+  departure.value = undefined
   carrying.value = ''
   created.value = ''
   for (const effect of effects) effect.cancel()
@@ -122,7 +127,10 @@ async function land(jobId: string) {
 defineExpose({ prepare, accept, reset, land, isEntering })
 
 watch(() => route.path, (path, previous) => {
-  if (previous === '/jobs/new' && parts()) {
+  if (previous === '/jobs/new' && artwork.value && parts()) {
+    // 在上传框卸载前记录屏幕位置。移到 body 后仍使用同一张画布，避免换页时跳回右下角。
+    const { left, top, width } = artwork.value.getBoundingClientRect()
+    departure.value = { left: left + 'px', top: top + 'px', width: width + 'px' }
     preparing.value = false
     if (route.params.jobId && route.name !== 'preview') {
       carrying.value = String(route.params.jobId)
@@ -144,11 +152,13 @@ watch(() => route.path, (path, previous) => {
     }
   }
   reset()
-  if (upload.value) {
-    branch = nextBranch.value
-    nextTick(unfold)
-  }
-}, { immediate: true })
+}, { immediate: true, flush: 'sync' })
+
+watch(showDraft, visible => {
+  if (!visible) return
+  branch = nextBranch.value
+  nextTick(() => { if (showDraft.value) unfold() })
+}, { immediate: true, flush: 'post' })
 
 window.addEventListener('resize', reset)
 reduced?.addEventListener?.('change', reset)
@@ -161,9 +171,10 @@ onScopeDispose(() => {
 
 <template>
   <HistoryTree v-if="withTree" :branches="branches" :colored="colored" :trashed="trashed"
-    :background="upload ? 'draft' : 'tree'" />
-  <Teleport to="body">
-    <div v-if="upload || carrying" ref="artwork" class="draft-art" :class="{ preparing, carrying: carrying && carrying !== 'shelf' }" aria-hidden="true">
+    :background="showDraft ? 'draft' : 'tree'" />
+  <Teleport defer :to="upload ? '.draft-slot' : 'body'">
+    <div v-if="showDraft || carrying" ref="artwork" class="draft-art" :style="departure"
+      :class="{ preparing, carrying: !!carrying }" aria-hidden="true">
       <WritingLeaf draft />
     </div>
   </Teleport>
@@ -171,15 +182,11 @@ onScopeDispose(() => {
 
 <style scoped>
 .draft-art {
-  position: fixed;
-  right: 0;
-  bottom: 0;
-  width: var(--tree-width);
-  z-index: -1;
+  width: 100%;
   pointer-events: none;
   user-select: none;
 }
-.draft-art.carrying { z-index: 3; }
+.draft-art.carrying { position: fixed; z-index: 3; }
 .draft-art svg { width: 100%; }
 @media (prefers-reduced-motion: no-preference) {
   .preparing :deep(.pen-body) { animation: ready .52s ease-in-out infinite alternate; }

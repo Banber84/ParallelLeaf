@@ -4,6 +4,7 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import App from '../src/App.vue'
 import FilePicker from '../src/components/FilePicker.vue'
+import { auth } from '../src/api/auth'
 import * as jobs from '../src/api/jobs'
 import { useSession } from '../src/composables/useSession'
 import { router as appRouter } from '../src/router'
@@ -139,6 +140,9 @@ it('同一任务的详情向左扩展为独立预览，收回后保留返回书�
   await flushPromises()
   expect(document.querySelector('.workspace')).toBeNull()
   expect(wrapper.get('.reading-room .reader-body').text()).toContain('大海')
+  expect(wrapper.get('.preview-nav .back').text()).toBe('返回任务详情')
+  expect(wrapper.get('.preview-target').text()).toBe('我的翻译')
+  expect(wrapper.get('.preview-target').attributes('href')).toBe('/jobs')
   await wrapper.get('.back').trigger('click')
   await flushPromises()
   expect(document.querySelector<HTMLElement>('.reading-room')?.inert).toBe(true)
@@ -152,6 +156,66 @@ it('同一任务的详情向左扩展为独立预览，收回后保留返回书�
   expect(measured).toEqual(['0', '0'])
   flights[3].finish()
   await flushPromises()
+})
+
+it('从书架进入预览，左侧返回书架，右侧收回到当前任务详情', async () => {
+  const router = await openShelf(true, false, true)
+  vi.spyOn(jobs, 'detail').mockResolvedValue({
+    ...items[1], status: 'failed', stage: null, total: 0, completed: 0, formats: [], error: null,
+  })
+  await wrapper.get('[data-job-id="b"] .preview-link').trigger('click')
+  await flushPromises()
+  flights[0].finish()
+  await flushPromises()
+  expect(wrapper.get('.preview-nav .back').text()).toBe('返回我的翻译')
+  expect(wrapper.get('.preview-nav .back').attributes('href')).toBe('/jobs')
+  expect(wrapper.get('.preview-target').text()).toBe('任务详情')
+  await wrapper.get('.preview-target').trigger('click')
+  await flushPromises()
+  expect(router.currentRoute.value.path).toBe('/jobs/b')
+  expect(flights[1].direction).toBe('reverse')
+  flights[1].finish()
+  await flushPromises()
+  expect(wrapper.find('.reading-room').exists()).toBe(false)
+})
+
+it('从详情进入预览后可通过右侧按钮直接回到书架上的原枝条', async () => {
+  const router = await openDetail()
+  await wrapper.get('.reader .primary').trigger('click')
+  await flushPromises()
+  flights[1].finish()
+  await flushPromises()
+  await wrapper.get('.preview-target').trigger('click')
+  await flushPromises()
+  expect(router.currentRoute.value.path).toBe('/jobs')
+  expect(flights[2].direction).toBe('reverse')
+  expect(measured).toEqual(['0', '0'])
+  flights[2].finish()
+  await flushPromises()
+  expect(wrapper.find('.reading-room').exists()).toBe(false)
+})
+
+it.each(['/jobs/new', '/settings', '/account'])('详情通过侧栏前往 %s，任务叶片先飞回原枝条', async path => {
+  vi.spyOn(auth, 'emailStatus').mockResolvedValue({ enabled: true, maskedEmail: null })
+  const router = await openDetail()
+  await wrapper.get(`.rail a[href="${path}"]`).trigger('click')
+  await flushPromises()
+  expect(router.currentRoute.value.path).toBe(path)
+  expect(flights[1].direction).toBe('reverse')
+  expect(measured).toEqual(['0', '0'])
+  expect(document.querySelector('.draft-art')).toBeNull()
+  flights[1].finish()
+  await flushPromises()
+  expect(document.querySelectorAll('.history-tree')).toHaveLength(1)
+  expect(wrapper.get('.leaf-stage').attributes('hidden')).toBeDefined()
+  expect(wrapper.find('.detail-heading').exists()).toBe(false)
+  if (path === '/jobs/new') {
+    expect(wrapper.find('.drop-zone .draft-art').exists()).toBe(true)
+    expect(measured.at(-1)).toBe('2')
+    expect(document.querySelector('.history-tree')?.getAttribute('data-background')).toBe('draft')
+  } else {
+    expect(document.querySelector('.history-tree')?.getAttribute('data-background')).toBe('tree')
+  }
 })
 
 it('预览还在加载时切到设置，取消等待并移除原任务画面', async () => {
@@ -175,7 +239,8 @@ it('新建页的钢笔进场动画不覆盖 SVG 定位，结束后释放笔身�
   await flushPromises()
   const pen = document.querySelector<SVGGElement>('.draft-art .pen')!
   const body = pen.querySelector('.pen-body')
-  expect(pen.getAttribute('transform')).toContain('translate(406 168) rotate(43)')
+  expect(pen.closest('.drop-zone')).toBe(wrapper.get('.drop-zone').element)
+  expect(pen.getAttribute('transform')).toContain('translate(295 124) rotate(34)')
   expect(play.mock.contexts).not.toContain(pen)
   const index = play.mock.contexts.indexOf(body!)
   expect(index).toBeGreaterThanOrEqual(0)
@@ -195,12 +260,16 @@ it('空叶展开后创建任务，笔尖落地才开始写，返回时飞回空�
   await flushPromises()
   const [branch] = measured
   expect(document.querySelector(`.tree-leaf[data-branch="${branch}"]`)?.classList.contains('colored')).toBe(false)
-  expect(document.querySelector('.draft-art .pen')).not.toBeNull()
+  const art = wrapper.get('.drop-zone .draft-art').element
+  vi.spyOn(art, 'getBoundingClientRect').mockReturnValue(new DOMRect(679, 258, 278, 192))
   wrapper.getComponent(FilePicker).vm.$emit('select', new File(['Hello'], 'hello.txt'))
   await flushPromises()
   await wrapper.get('.upload-panel').trigger('submit')
   await flushPromises()
-  expect(document.querySelector('.draft-art.carrying')).not.toBeNull()
+  const carrying = document.querySelector<HTMLElement>('.draft-art.carrying')
+  expect(carrying).toBe(art)
+  expect(carrying?.parentElement).toBe(document.body)
+  expect(carrying?.style).toMatchObject({ left: '679px', top: '258px', width: '278px' })
   expect(wrapper.get('path.ink').attributes('stroke-dashoffset')).toBe('1')
   flights[0].finish()
   await flushPromises()

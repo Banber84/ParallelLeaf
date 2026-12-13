@@ -1,11 +1,12 @@
 // @contributor QiHao
 import { nextTick, provide, ref, watch, type InjectionKey, type Ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, type RouteLocationNormalizedLoaded } from 'vue-router'
 import type JobLeafScene from '../components/JobLeafScene.vue'
 import { expandReader } from './expandReader'
 
 type ShelfPosition = { jobId: string; top: number; rows: number }
 export const shelfPosition: InjectionKey<() => ShelfPosition | undefined> = Symbol('shelfPosition')
+export const returningToUpload: InjectionKey<Readonly<Ref<boolean>>> = Symbol('returningToUpload')
 type Origin = { jobId: string; branch: string; color: string; fill: string; position?: ShelfPosition }
 type Flight = {
   reverse: boolean
@@ -18,6 +19,11 @@ type Flight = {
 
 function findBlade(branch: string) {
   return document.querySelector<SVGGElement>(`.history-tree .tree-leaf[data-branch="${branch}"] .branch-blade`)
+}
+
+export function leavesDetailForWorkspace(from: RouteLocationNormalizedLoaded, to: RouteLocationNormalizedLoaded) {
+  return !!from.params.jobId && from.name !== 'preview'
+    && (to.path === '/jobs/new' || to.name === 'settings' || to.name === 'account')
 }
 
 // 树叶在 SVG 中从 (0, 0) 延伸至 (600, 0)。沿用悬停时的缩放和倾角，以叶脉中点起飞。
@@ -51,6 +57,8 @@ function leafFrames(matrix: DOMMatrix, bounds: DOMRect, origin: Origin) {
 export function useJobLeafTransition(page: Ref<HTMLElement | undefined>) {
   const router = useRouter()
   const scene = ref<InstanceType<typeof JobLeafScene>>()
+  const waitingForLeaf = ref(false)
+  provide(returningToUpload, waitingForLeaf)
   let origin: Origin | undefined
   let flight: Flight | undefined
   provide(shelfPosition, () => flight?.reverse ? origin?.position : undefined)
@@ -86,7 +94,8 @@ export function useJobLeafTransition(page: Ref<HTMLElement | undefined>) {
 
   watch(router.currentRoute, (to, from, cleanup) => {
     if (to.path === from.path) return
-    const reverse = to.path === '/jobs' && !!from.params.jobId
+    const leavingDetail = leavesDetailForWorkspace(from, to)
+    const reverse = (to.path === '/jobs' && !!from.params.jobId) || leavingDetail
     const opening = from.path === '/jobs' && !!to.params.jobId
     const switchingReader = !!to.params.jobId && to.params.jobId === from.params.jobId
       && (to.name === 'preview') !== (from.name === 'preview')
@@ -126,6 +135,8 @@ export function useJobLeafTransition(page: Ref<HTMLElement | undefined>) {
     const start = origin
     const run: Flight = { reverse, switchingReader, effects: [] }
     flight = run
+    // 先让原任务的叶片归枝，再由另一根枝条展开上传框里的空叶。
+    waitingForLeaf.value = leavingDetail && to.path === '/jobs/new'
     const { innerWidth, innerHeight } = window
     function resized() {
       if (window.innerWidth !== innerWidth || window.innerHeight !== innerHeight) finish()
@@ -133,6 +144,7 @@ export function useJobLeafTransition(page: Ref<HTMLElement | undefined>) {
     const finish = () => {
       if (flight !== run) return
       flight = undefined
+      waitingForLeaf.value = false
       run.stopReader?.()
       run.done?.()
       run.done = undefined
@@ -145,7 +157,11 @@ export function useJobLeafTransition(page: Ref<HTMLElement | undefined>) {
       window.removeEventListener('resize', resized)
       reduced?.removeEventListener?.('change', finish)
     }
-    cleanup(finish)
+    cleanup(() => {
+      // 刚打开任务就切走时，取消尚未展开的画面，避免从全屏重新起飞。
+      if (flight === run && opening) origin = undefined
+      finish()
+    })
     window.addEventListener('resize', resized)
     reduced?.addEventListener?.('change', finish)
     nextTick(() => {

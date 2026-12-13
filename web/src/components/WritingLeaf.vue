@@ -12,7 +12,7 @@ const ink = ref<SVGPathElement>()
 const length = computed(() => ink.value?.getTotalLength?.() ?? 0)
 // 笔尖与笔迹共用一条连续的手写路径，经过字母的回环时也沿原线移动。
 const pen = computed(() => {
-  if (props.draft) return 'translate(406 168) rotate(43) scale(1.19)'
+  if (props.draft) return 'translate(295 124) rotate(34) scale(1.94)'
   const t = props.progress
   const point = length.value && ink.value?.getPointAtLength(t * length.value)
   const { x, y } = point || { x: 89 + 424 * t, y: -15 }
@@ -21,7 +21,7 @@ const pen = computed(() => {
 </script>
 
 <template>
-  <svg class="writing-leaf" :viewBox="draft ? '-35 -295 700 624' : '-22 -194 644 330'"
+  <svg class="writing-leaf" :viewBox="draft ? '22 -192 556 384' : '-22 -194 644 330'"
     aria-hidden="true" focusable="false" stroke-linecap="round" stroke-linejoin="round">
     <defs>
       <linearGradient :id="id + '-paper'" x1="0" y1="0" x2=".24" y2="1">

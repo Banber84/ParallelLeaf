@@ -35,7 +35,7 @@ afterEach(() => {
 async function openLogin(next = '/jobs') {
   const router = createRouter({ history: createMemoryHistory(), routes: appRouter.options.routes })
   await router.push({ name: 'login', query: { next } })
-  wrapper = mount(App, { global: {
+  wrapper = mount(App, { attachTo: document.body, global: {
     plugins: [router],
     stubs: { transition: false, HistoryView: true, DetailView: true, PreviewView: true },
   } })
@@ -65,7 +65,8 @@ it('登录失败不播放动画，重试成功后叶片落在工作区品牌旁�
   await router.push('/jobs/new')
   expect(wrapper.get('.rail').element).toBe(rail)
   expect(animate.mock.contexts).toEqual([wrapper.get('.content > div').element])
-  expect(animate.mock.calls[0][0][0].transform).toContain('translateY')
+  expect(animate.mock.calls[0][0][0].transform).toBe('none')
+  expect(wrapper.find('.drop-zone .draft-art').exists()).toBe(true)
 })
 
 it('减少动态效果时直接打开原目标，保留品牌叶片', async () => {
@@ -73,6 +74,7 @@ it('减少动态效果时直接打开原目标，保留品牌叶片', async () =
   const router = await openLogin('/jobs/new')
   await submit()
   expect(router.currentRoute.value.path).toBe('/jobs/new')
+  expect(wrapper.find('.drop-zone .draft-art').exists()).toBe(true)
   expect(wrapper.find('.brand-link .leaf-mark').exists()).toBe(true)
   await router.push('/jobs')
   await router.push('/jobs/harbor/preview')

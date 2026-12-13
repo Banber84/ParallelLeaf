@@ -1,7 +1,7 @@
 // @contributor QiHao
 import { provide, ref, watch, type InjectionKey, type Ref } from 'vue'
 import { useRouter, type RouteLocationNormalizedLoaded } from 'vue-router'
-import { useJobLeafTransition } from './useJobLeafTransition'
+import { leavesDetailForWorkspace, useJobLeafTransition } from './useJobLeafTransition'
 import type WorkspaceBackdrop from '../components/WorkspaceBackdrop.vue'
 
 export const writingStage: InjectionKey<Ref<InstanceType<typeof WorkspaceBackdrop> | undefined>> = Symbol('writingStage')
@@ -31,14 +31,23 @@ export function usePageTransition() {
     const target = container.querySelector('.auth-spread, .guest-settings .settings-body') ?? container
     if (!target.animate) return
     const direction = Math.sign(pageDepth(to) - pageDepth(from))
-    // 空叶飞入进度卡片时需要稳定的落点，页面本身只淡入。
-    const transform = from.path === '/jobs/new' && to.params.jobId ? 'none'
+    // 空叶飞入上传框或进度卡片时需要稳定的落点，页面本身只淡入。
+    const transform = to.path === '/jobs/new' || (from.path === '/jobs/new' && to.params.jobId) ? 'none'
       : direction ? `translateX(${direction * 12}px)` : 'translateY(10px)'
     const motion = target.animate([
       { opacity: .24, transform },
       { opacity: 1, transform: 'none' },
     ], { duration: direction ? 300 : 240, easing: 'cubic-bezier(.22, .75, .25, 1)' })
-    cleanup(() => motion.cancel())
+    // 直接打开或刷新详情没有可追溯的枝条，收起两角的叶缘，让工作区从原处显现。
+    const frame = scene.value?.frame
+    const fold = frame && leavesDetailForWorkspace(from, to) && window.matchMedia?.('(min-width: 721px)').matches
+      ? frame.animate([{ opacity: 1 }, { opacity: 0, transform: 'scale(1.12)' }],
+        { duration: 360, easing: 'ease-out' })
+      : undefined
+    cleanup(() => {
+      motion.cancel()
+      fold?.cancel()
+    })
   }, { flush: 'post' })
 
   return { page, scene, leavePage, backdrop, rememberCreated }

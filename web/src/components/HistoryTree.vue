@@ -249,7 +249,7 @@ function finish(drop: Drop) {
   --shade: #26392f;
 }
 .history-tree[data-background] { z-index: -2; }
-.history-tree[data-background="draft"] { opacity: .13; }
+.history-tree[data-background="draft"] { opacity: 0; }
 .hill { fill: var(--shade); opacity: .45; }
 .wood { fill: var(--wood); }
 .grain { fill: var(--shade); opacity: .55; }

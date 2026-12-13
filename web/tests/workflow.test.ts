@@ -67,6 +67,24 @@ describe('文件预检与创建', () => {
     expect(wrapper.get('[role=alert]').text()).toContain('请使用 UTF-8')
     expect(wrapper.get('form .primary').attributes('disabled')).toBeDefined()
   })
+
+  it('取消选择会中止预检，迟到的结果不能恢复文件或启用创建按钮', async () => {
+    let finish!: (response: Response) => void
+    http.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const { wrapper } = await setup(UploadView, '/jobs/new')
+    wrapper.getComponent(FilePicker).vm.$emit('select', new File(['Hello'], 'hello.txt'))
+    await flushPromises()
+    expect(wrapper.get('.drop-zone .chosen-file').text()).toBe('hello.txt')
+    await wrapper.get('.file-actions .text-button').trigger('click')
+    expect(http.mock.calls[0][1]?.signal?.aborted).toBe(true)
+    finish(okUpload('cancelled'))
+    await flushPromises()
+    expect(wrapper.find('.chosen-file').exists()).toBe(false)
+    expect(wrapper.get('.drop-zone').text()).toContain('拖入或粘贴')
+    expect(wrapper.get('form .primary').attributes('disabled')).toBeDefined()
+    await wrapper.get('form').trigger('submit')
+    expect(http).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('详情状态与轮询', () => {
@@ -257,6 +275,29 @@ describe('跨设备阅读进度', () => {
     expect(http).toHaveBeenCalledTimes(3)
     expect(JSON.parse(String(http.mock.calls[2][1]?.body))).toEqual({
       chapter_order: 2, paragraph_order: 52, language: 'both', version: 2,
+    })
+  })
+
+  it('从吸顶栏切换语言时保留当前段落的位置，并同步新的语言模式', async () => {
+    const scrollBy = vi.fn()
+    vi.stubGlobal('scrollBy', scrollBy)
+    vi.stubGlobal('innerHeight', 320)
+    http.mockResolvedValueOnce(response({ chapter_order: 2, paragraph_order: 51, language: 'both', version: 2 }))
+      .mockResolvedValueOnce(response(page))
+      .mockResolvedValueOnce(response({ version: 3 }))
+    const wrapper = await openReader()
+    Object.defineProperty(wrapper.get('.reader-tools').element, 'offsetHeight', { value: 110 })
+    const [first, second] = wrapper.findAll('.pair')
+    vi.spyOn(first.element, 'getBoundingClientRect').mockReturnValue({ top: -80, bottom: 100 } as DOMRect)
+    vi.spyOn(second.element, 'getBoundingClientRect').mockImplementation(() => {
+      const top = second.find('[lang="en"]').exists() ? 100 : 30
+      return { top, bottom: top + 180, height: 180 } as DOMRect
+    })
+    await wrapper.get('.reader-languages input').setValue(false)
+    await flushPromises()
+    expect(scrollBy).toHaveBeenCalledWith(0, -70)
+    expect(JSON.parse(String(http.mock.calls[2][1]?.body))).toEqual({
+      chapter_order: 2, paragraph_order: 52, language: 'zh', version: 2,
     })
   })
 

@@ -1,4 +1,5 @@
 // @contributor QiHao
+import { nextTick } from 'vue'
 
 // 侧栏和左上角的叶缘同步移动。右下角保持原位，阅读区沿左边向外展开。
 export function expandReader(leaving: HTMLElement, page: HTMLElement, frame: HTMLElement, finish: () => void) {
@@ -79,18 +80,31 @@ export function expandReader(leaving: HTMLElement, page: HTMLElement, frame: HTM
   page.style.visibility = 'hidden'
   if (!opening) rail.style.visibility = 'hidden'
   frame.style.left = opening ? width + 'px' : '0px'
+  let waiting = true
   const reveal = () => {
+    waiting = false
     observer.disconnect()
     clearTimeout(timeout)
     page.style.removeProperty('visibility')
     rail.style.removeProperty('visibility')
   }
   const start = () => {
+    if (!waiting) return
     reveal()
     play(rail, [{ transform: 'none' }, { transform: 'translateX(-100%)' }])
     const boundary = play(frame, [{ left: width + 'px' }, { left: '0px' }])
-    if (detail.querySelector('.reader-body') && preview.querySelector('.reader-body')) {
+    const scrolled = [detail, preview].some(view => (view.querySelector('.reader')?.getBoundingClientRect().top ?? 0) < 0)
+    if (scrolled) {
+      // 续读时两页断行不同，按水平方向衔接，避免将吸顶栏和正文一起拉回书名处。
+      const offset = detail.getBoundingClientRect().left - preview.getBoundingClientRect().left
+      fade(detail)
+      fade(preview, true)
+      play(detail, [{ transform: 'none' }, { transform: `translateX(${-offset}px)` }])
+      play(preview, [{ transform: `translateX(${offset}px)` }, { transform: 'none' }])
+    } else if (detail.querySelector('.reader-body') && preview.querySelector('.reader-body')) {
       move('.back')
+      const alternate = preview.querySelector('.preview-target')
+      if (alternate) fade(alternate, true)
       move('h1')
       move('.reader')
       for (const control of detail.querySelectorAll('.detail-heading > :not(h1), .downloads, .notice, .finishing')) {
@@ -104,7 +118,11 @@ export function expandReader(leaving: HTMLElement, page: HTMLElement, frame: HTM
   }
   function check() {
     if (page.querySelector('.reader-body, [role="alert"]') ||
-      (page.querySelector('h1') && !page.querySelector('.reader'))) start()
+      (page.querySelector('h1') && !page.querySelector('.reader'))) {
+      // 等双语预览在 nextTick 恢复段落后再测量。
+      observer.disconnect()
+      void nextTick(start)
+    }
   }
   const observer = new MutationObserver(check)
   const timeout = window.setTimeout(start, 220)

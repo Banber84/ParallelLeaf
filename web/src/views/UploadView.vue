@@ -3,7 +3,7 @@
 import { t } from '../i18n/messages'
 import { inject, onScopeDispose, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ArrowRight, FileText, Languages } from '@lucide/vue'
+import { ArrowRight, Languages } from '@lucide/vue'
 import { ApiError, errorText } from '../api/client'
 import { createJob } from '../api/jobs'
 import { useUploadCheck } from '../composables/useUploadCheck'
@@ -12,7 +12,7 @@ import FilePicker from '../components/FilePicker.vue'
 
 const router = useRouter()
 const stage = inject(writingStage, undefined)
-const { file, result, checking, error, select, invalidate } = useUploadCheck()
+const { file, result, checking, error, select, invalidate, clear } = useUploadCheck()
 const submitting = ref(false)
 const createError = ref('')
 const scope = new AbortController()
@@ -45,14 +45,19 @@ async function submit() {
   <header class="page-heading upload-heading"><div><h1>{{ t('新建任务') }}</h1><p class="intro">{{ t('选择英文原书，生成可预览和下载的双语版本。') }}</p></div></header>
   <form class="upload-panel panel" @submit.prevent="submit">
     <h2>{{ t('上传原书') }}</h2>
-    <FilePicker :disabled="submitting" :has-file="!!file" @select="choose" />
-    <div v-if="file" class="chosen-file"><FileText :size="20" /><strong>{{ file.name }}</strong>
-      <span role="status">{{ checking ? t('检查中…') : result ? t('检查通过，可提交') : '' }}</span></div>
-    <div v-if="error" class="error" role="alert">{{ error }}
-      <button v-if="file" type="button" class="text-button" @click="choose(file)">{{ t('重新检查') }}</button>
-    </div>
-    <div class="direction"><span><Languages :size="19" />{{ t('翻译方向') }}</span><strong>{{ t('英语') }} <ArrowRight :size="15" /> {{ t('中文') }}</strong></div>
+    <FilePicker :disabled="submitting" :has-file="!!file" @select="choose" @clear="clear(); createError = ''">
+      <template v-if="file" #default>
+        <strong class="chosen-file">{{ file.name }}</strong>
+        <div v-if="error" class="error" role="alert">{{ error }}
+          <button type="button" class="text-button" @click="choose(file)">{{ t('重新检查') }}</button>
+        </div>
+        <small v-else role="status">{{ checking ? t('检查中…') : result ? t('检查通过，可提交') : '' }}</small>
+      </template>
+    </FilePicker>
     <p v-if="createError" class="error" role="alert">{{ createError }}</p>
-    <button class="primary" :disabled="!result || submitting">{{ submitting ? t('正在创建…') : t('创建任务') }}<ArrowRight :size="16" /></button>
+    <div class="upload-footer">
+      <div class="direction"><span><Languages :size="19" />{{ t('翻译方向') }}</span><strong>{{ t('英语') }} <ArrowRight :size="15" /> {{ t('中文') }}</strong></div>
+      <button class="primary" :disabled="!result || submitting">{{ submitting ? t('正在创建…') : t('创建任务') }}<ArrowRight :size="16" /></button>
+    </div>
   </form>
 </template>

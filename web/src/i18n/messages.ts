@@ -124,6 +124,7 @@ const english = {
   "拖入或粘贴英文电子书": "Drop or paste an English ebook",
   "UTF-8 TXT、EPUB 或有文字层的 PDF": "UTF-8 TXT, EPUB or a PDF with selectable text",
   "更换文件": "Choose another file",
+  "取消选择": "Clear selection",
   "选择文件": "Choose file",
   "书架": "Bookshelf",
   "回收站": "Trash",
