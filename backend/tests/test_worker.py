@@ -12,15 +12,27 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
+import deepl
 import pymupdf
 from defusedxml.ElementTree import fromstring
 from ebooklib import epub
 from filelock import FileLock
+from pydantic import ValidationError
+from requests.exceptions import ReadTimeout
 
+from api.config import Settings
 from worker.exporters import bilingual_body
 from worker.parsers import parse_book
 from worker.pipeline import run_book
-from worker.translation import batches, deepl_translator, pieces, translate_filtered
+from worker.translation import (
+    TranslationError,
+    batches,
+    create_translator,
+    deepl_translator,
+    fixture_translator,
+    pieces,
+    translate_filtered,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -207,6 +219,102 @@ class WorkerTests(unittest.TestCase):
             self.run_job()
         with self.assertRaisesRegex(ValueError, "不同的原书"):
             run_book(self.source, self.output, "another-profile", self.translate)
+
+    def test_translation_mode(self):
+        """离线词典、显式模式和 DeepL 启动检查"""
+        with self.assertRaises(ValidationError):
+            Settings(_env_file=None, translation_mode="unknown")
+        with patch("worker.translation.deepl.DeepLClient") as client:
+            for key in ("", "  "):
+                settings = Settings(
+                    _env_file=None, translation_mode="deepl", deepl_auth_key=key
+                )
+                with self.assertRaisesRegex(ValueError, "DEEPL_AUTH_KEY"):
+                    create_translator(settings)
+            offline = Settings(
+                _env_file=None, translation_mode="fixture", deepl_auth_key="unused"
+            )
+            profile, translate = create_translator(offline)
+            source = next(iter(self.mapping))
+            self.check("样书模式使用内置词典", translate([source]), [self.mapping[source]])
+            self.assertTrue(profile.startswith("fixture-v1:"))
+            custom = self.root / "custom.json"
+            custom.write_text('{"Hello": "你好"}', encoding="utf-8")
+            online = Settings(
+                _env_file=None, translation_mode="deepl", deepl_auth_key="mock"
+            )
+            custom_profile, translate = create_translator(online, custom)
+            self.check("显式词典优先", translate(["Hello"]), ["你好"])
+            self.assertNotEqual(profile, custom_profile)
+            self.check("离线或缺少密钥时不创建客户端", client.call_count, 0)
+            profile, _ = create_translator(online)
+            self.check("保留已有 DeepL 检查点标识", profile, "deepl:EN:ZH-HANS:v1")
+            client.assert_called_once_with("mock", max_retries=0, timeout_s=20)
+
+    def test_translation_errors(self):
+        """服务错误与离线词典缺词分别映射，检查点不保存原始异常"""
+        timeout = deepl.ConnectionException("connection")
+        timeout.__cause__ = ReadTimeout("timeout")
+        cases = [
+            (deepl.AuthorizationException("auth"), "TRANSLATION_AUTH_FAILED"),
+            (deepl.QuotaExceededException("quota"), "TRANSLATION_QUOTA_EXCEEDED"),
+            (deepl.TooManyRequestsException("rate"), "TRANSLATION_RATE_LIMITED"),
+            (timeout, "TRANSLATION_TIMEOUT"),
+            (deepl.DeepLException("gateway", http_status_code=504), "TRANSLATION_TIMEOUT"),
+            (deepl.ConnectionException("connection"), "TRANSLATION_UNAVAILABLE"),
+        ]
+        with patch("worker.translation.deepl.DeepLClient") as client:
+            translate = deepl_translator("mock")
+            for exc, code in cases:
+                with self.subTest(code=code):
+                    client.return_value.translate_text.side_effect = exc
+                    with self.assertRaises(TranslationError) as error:
+                        translate(["Hello"])
+                    self.check(f"模拟 {exc}", error.exception.code, code)
+        with self.assertRaises(TranslationError):
+            self.run_job(fixture_translator(b"{}"))
+        job = json.loads((self.output / "job.json").read_text(encoding="utf-8"))
+        self.check("离线词典缺词", job["failure_code"], "FIXTURE_TRANSLATION_MISSING")
+        self.assertNotIn(next(iter(self.mapping)), job["failure_message"])
+
+    def test_translation_retries(self):
+        """只重试失败的送译批次，限制请求次数并保留原文顺序"""
+        with (
+            patch("worker.translation.deepl.DeepLClient") as client,
+            patch("worker.translation.sleep") as wait,
+            patch("worker.translation.MAX_BATCH_ITEMS", 1),
+        ):
+            translate = deepl_translator("mock")
+            send = client.return_value.translate_text
+            send.side_effect = [
+                [Mock(text="甲")],
+                deepl.TooManyRequestsException("rate"),
+                deepl.DeepLException("server", http_status_code=503),
+                [Mock(text="乙")],
+            ]
+            result = translate_filtered(["First中Second"], translate)
+            self.check("重试后按顺序回填译文", result, ["甲中乙"])
+            self.check(
+                "仅重试第二批",
+                [item.args[0][0] for item in send.call_args_list],
+                ["First", "Second", "Second", "Second"],
+            )
+            self.check("等待秒数", [item.args[0] for item in wait.call_args_list], [1, 2])
+            for exc, code, attempts in [
+                (ReadTimeout("timeout"), "TRANSLATION_TIMEOUT", 3),
+                (deepl.AuthorizationException("auth"), "TRANSLATION_AUTH_FAILED", 1),
+                (deepl.QuotaExceededException("quota"), "TRANSLATION_QUOTA_EXCEEDED", 1),
+                (deepl.DeepLException("bad request"), "TRANSLATION_UNAVAILABLE", 1),
+            ]:
+                with self.subTest(code=code):
+                    send.reset_mock()
+                    wait.reset_mock()
+                    send.side_effect = exc
+                    with self.assertRaises(TranslationError) as error:
+                        translate_filtered(["First"], translate)
+                    self.assertEqual(error.exception.code, code)
+                    self.check(f"{code} 请求次数", send.call_count, attempts)
+                    self.assertEqual(wait.call_count, attempts - 1)
 
     def test_long_paragraph_and_deepl(self):
         """超长原段拆分、字节预算和 DeepL 语言映射"""

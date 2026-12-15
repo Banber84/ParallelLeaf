@@ -2,6 +2,7 @@
 # -*- coding:utf-8 -*-
 
 # @contributor QiHao
+# @contributor Banber84
 
 """轮询 MySQL 队列，从同一份有序原译文生成两种受保护的成品。"""
 
@@ -20,13 +21,13 @@ from api.config import get_settings
 from api.database import CommitUncertain
 from worker import queue
 from worker.exporters import export_epub, export_pdf, validate_artifact
+from worker.heartbeat import WorkerHeartbeat
 from worker.maintenance import expire_uploads
 from worker.parsers import parse_book
 from worker.translation import (
     TranslationError,
     batches,
-    deepl_translator,
-    fixture_translator,
+    create_translator,
     translate_filtered,
     pieces,
 )
@@ -36,6 +37,12 @@ logger = logging.getLogger(__name__)
 
 def translate_pending(claim, rows, translate):
     """按章分批提交，长段全部片段齐全后写回一个段落。"""
+
+    def submit(batch):
+        # 过滤混排段落后可能产生多个请求，重试也要重新校验本次认领。
+        queue.renew(claim)
+        return translate(batch)
+
     cache = {
         row["source_text"]: row["target_text"]
         for row in rows
@@ -65,8 +72,7 @@ def translate_pending(claim, rows, translate):
         if ready:
             queue.save_translations(claim, ready)
         for batch in batches(waiting):
-            queue.renew(claim)
-            values = translate_filtered(batch, translate)
+            values = translate_filtered(batch, submit)
             cache.update(zip(batch, values, strict=True))
             ready = []
             for part in batch:
@@ -173,7 +179,11 @@ def run_claim(claim, translate):
         # 下次扫描依据数据库中的实际提交结果恢复。
         raise
     except Exception as exc:
-        logger.exception("任务 %s 在 %s 阶段失败", claim.id, stage)
+        if isinstance(exc, TranslationError):
+            # 只记录稳定错误码，服务商返回的原始异常可能包含请求内容。
+            logger.error("任务 %s 在 %s 阶段失败，错误码 %s", claim.id, stage, exc.code)
+        else:
+            logger.exception("任务 %s 在 %s 阶段失败", claim.id, stage)
         if stage == "parsing" and isinstance(exc, OSError):
             code = "WORKER_INTERRUPTED"
         elif isinstance(exc, TranslationError):
@@ -203,28 +213,33 @@ def main():
     parser.add_argument("--once", action="store_true", help="执行一次扫描后退出")
     parser.add_argument("--translations", type=Path, help="使用离线样书词典")
     args = parser.parse_args()
-    settings = get_settings()
-    translate = (
-        fixture_translator(args.translations.read_bytes())
-        if args.translations
-        else deepl_translator(settings.deepl_auth_key.get_secret_value())
-    )
-    while True:
-        try:
-            queue.recover_expired()
-            expire_uploads()
-            claim = queue.claim_next()
-            if claim:
-                run_claim(claim, translate)
-        except Exception:
+    try:
+        settings = get_settings()
+        _, translate = create_translator(settings, args.translations)
+    except (OSError, TypeError, ValueError) as exc:
+        parser.error(str(exc))
+    mode = "fixture" if args.translations else settings.translation_mode
+    print(f"Worker 翻译模式为 {mode}。", flush=True)
+    with WorkerHeartbeat(mode) as heartbeat:
+        while True:
+            try:
+                queue.recover_expired()
+                expire_uploads()
+                claim = queue.claim_next()
+                if claim:
+                    heartbeat.update("busy")
+                    run_claim(claim, translate)
+                heartbeat.update("idle")
+            except Exception:
+                heartbeat.update("error")
+                if args.once:
+                    raise
+                logger.exception("数据库任务轮询失败")
+                claim = None
             if args.once:
-                raise
-            logger.exception("数据库任务轮询失败")
-            claim = None
-        if args.once:
-            return
-        if not claim:
-            time.sleep(settings.worker_poll_seconds)
+                return
+            if not claim:
+                time.sleep(settings.worker_poll_seconds)
 
 
 if __name__ == "__main__":

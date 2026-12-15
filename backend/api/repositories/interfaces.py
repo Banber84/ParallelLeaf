@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
-from api.schemas.jobs import PreviewResponse
+from api.schemas.jobs import PreviewResponse, ReadingPosition, ReadingProgress
 
 
 @dataclass
@@ -112,7 +112,9 @@ class JobRepository(Protocol):
 
     def list(
         self, user_id: int, cursor: str | None, limit: int
-    ) -> tuple[list[JobRecord], str | None]: ...
+    ) -> tuple[list[JobRecord], str | None, int]:
+        """返回当前页、下一页游标和该账号的全部任务数。"""
+        ...
 
     def delete(self, job_id: str, user_id: int) -> DeletedFiles:
         """删除本人的任务及其上传，返回已解除引用的文件。"""
@@ -123,6 +125,12 @@ class JobRepository(Protocol):
     def preview(
         self, job_id: str, user_id: int, chapter_order: int, page: int, page_size: int
     ) -> PreviewResponse: ...
+
+    def reading_progress(self, job_id: str, user_id: int) -> ReadingProgress | None: ...
+
+    def save_progress(
+        self, job_id: str, user_id: int, position: ReadingPosition
+    ) -> ReadingProgress: ...
 
     def artifact(
         self, job_id: str, user_id: int, fmt: str

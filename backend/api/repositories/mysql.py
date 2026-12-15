@@ -2,6 +2,7 @@
 # -*- coding:utf-8 -*-
 
 # @contributor QiHao
+# @contributor Banber84
 
 """实现账号隔离、事务受理、游标历史和双语内容读取。"""
 
@@ -22,13 +23,22 @@ from api.repositories.interfaces import (
     UploadRecord,
     UserRecord,
 )
-from api.schemas.jobs import PreviewResponse
+from api.schemas.jobs import PreviewResponse, ReadingPosition, ReadingProgress
 
 
 _USER_SELECT = """
     SELECT u.id,u.username,u.password_hash,COALESCE(p.nickname,'') AS nickname,
            COALESCE(p.bio,'') AS bio FROM users u LEFT JOIN account_profiles p ON p.user_id=u.id
 """
+
+
+def replace_password(cur, user_id: int, new_password: str) -> None:
+    """在已锁定账号的事务内更新密码，并撤销旧会话和待验证的邮件。"""
+    cur.execute("UPDATE users SET password_hash=%s WHERE id=%s",
+                (hash_password(new_password), user_id))
+    cur.execute("""UPDATE user_sessions SET revoked_at=UTC_TIMESTAMP(6)
+                   WHERE user_id=%s AND revoked_at IS NULL""", (user_id,))
+    cur.execute("DELETE FROM email_verifications WHERE user_id=%s", (user_id,))
 
 
 class MySQLUsers:
@@ -61,7 +71,9 @@ class MySQLUsers:
                 return False
             user_id = user["id"]
             cur.execute("""SELECT answers_hash,failures,blocked_until,UTC_TIMESTAMP(6) AS now
-                           FROM account_recovery WHERE user_id=%s FOR UPDATE""", (user_id,))
+                           FROM account_recovery WHERE user_id=%s AND NOT EXISTS
+                           (SELECT 1 FROM user_emails WHERE user_id=%s) FOR UPDATE""",
+                        (user_id, user_id))
             row = cur.fetchone()
             if not row:
                 return False
@@ -71,10 +83,7 @@ class MySQLUsers:
             cur.execute("UPDATE account_recovery SET failures=%s,blocked_until=%s WHERE user_id=%s",
                         (record.failures, record.blocked_until, user_id))
             if matched:
-                cur.execute("UPDATE users SET password_hash=%s WHERE id=%s",
-                            (hash_password(new_password), user_id))
-                cur.execute("""UPDATE user_sessions SET revoked_at=UTC_TIMESTAMP(6)
-                               WHERE user_id=%s AND revoked_at IS NULL""", (user_id,))
+                replace_password(cur, user_id, new_password)
             return matched
 
     def update_profile(self, user_id, nickname, bio):
@@ -278,24 +287,32 @@ class MySQLJobs:
             return _job(row) if row else None
 
     def list(self, user_id, cursor, limit):
-        """按时间和任务 ID 倒序读取一页个人历史。"""
+        """在同一快照内读取个人历史和总数，避免并发增删造成两者不一致。"""
         query = _JOB_DETAIL + "WHERE j.user_id=%s"
         args = [user_id]
         if cursor is not None:
             timestamp, job_id = parse_cursor(cursor)
             query += " AND (j.created_at,j.id) < (%s,%s)"
             args.extend((timestamp.astimezone(UTC), job_id))
-        with transaction() as cur:
+        with transaction(repeatable_read=True) as cur:
             cur.execute(
                 query + " ORDER BY j.created_at DESC,j.id DESC LIMIT %s",
                 (*args, limit + 1),
             )
             rows = cur.fetchall()
+            if cursor is None and len(rows) <= limit:
+                total = len(rows)
+            else:
+                cur.execute(
+                    "SELECT COUNT(*) AS total FROM translation_jobs WHERE user_id=%s",
+                    (user_id,),
+                )
+                total = cur.fetchone()["total"]
         page = [_job(row) for row in rows[:limit]]
         next_cursor = (
             make_cursor(page[-1].created_at, page[-1].id) if len(rows) > limit else None
         )
-        return page, next_cursor
+        return page, next_cursor, total
 
     def delete(self, job_id, user_id):
         """与同账号建任务串行，锁定目标任务后解除章段、成品和原书引用。"""
@@ -373,6 +390,62 @@ class MySQLJobs:
                 total_paragraphs=count,
                 paragraphs=list(cur.fetchall()),
             )
+
+    @staticmethod
+    def _reader_job(cur, job_id, user_id, *, lock=False):
+        cur.execute(
+            "SELECT status FROM translation_jobs WHERE id=%s AND user_id=%s"
+            + (" FOR UPDATE" if lock else ""),
+            (job_id, user_id),
+        )
+        row = cur.fetchone()
+        if not row:
+            raise ApiError(404, ErrorCode.JOB_NOT_FOUND, "任务不存在。")
+        if row["status"] != "succeeded":
+            raise ApiError(409, ErrorCode.JOB_NOT_READY, "任务尚未完成，暂无法阅读。")
+
+    @staticmethod
+    def _position(cur, job_id):
+        cur.execute(
+            """SELECT chapter_order,paragraph_order,language,version,updated_at
+               FROM reading_progress WHERE job_id=%s""",
+            (job_id,),
+        )
+        row = cur.fetchone()
+        if not row:
+            return None
+        row["updated_at"] = row["updated_at"].replace(tzinfo=UTC)
+        return ReadingProgress(**row)
+
+    def reading_progress(self, job_id, user_id):
+        """在同一快照中校验任务归属并读取跨设备位置。"""
+        with transaction(repeatable_read=True) as cur:
+            self._reader_job(cur, job_id, user_id)
+            return self._position(cur, job_id)
+
+    def save_progress(self, job_id, user_id, position: ReadingPosition):
+        """通过任务行锁串行化首次保存、版本更新和删除操作。"""
+        with transaction() as cur:
+            self._reader_job(cur, job_id, user_id, lock=True)
+            saved = self._position(cur, job_id)
+            if position.version != (saved.version if saved else 0):
+                raise ApiError(409, ErrorCode.READING_PROGRESS_CONFLICT, "阅读进度已在其他设备更新。")
+            cur.execute(
+                """SELECT 1 FROM job_chapters c JOIN job_paragraphs p ON p.chapter_id=c.id
+                   WHERE c.job_id=%s AND c.chapter_order=%s AND p.paragraph_order=%s""",
+                (job_id, position.chapter_order, position.paragraph_order),
+            )
+            if not cur.fetchone():
+                raise ApiError(422, ErrorCode.READING_POSITION_INVALID, "阅读位置不存在。")
+            cur.execute(
+                """INSERT INTO reading_progress(job_id, chapter_order, paragraph_order, language)
+                   VALUES (%s,%s,%s,%s) AS incoming
+                   ON DUPLICATE KEY UPDATE chapter_order=incoming.chapter_order,
+                   paragraph_order=incoming.paragraph_order, language=incoming.language,
+                   version=reading_progress.version+1""",
+                (job_id, position.chapter_order, position.paragraph_order, position.language),
+            )
+            return self._position(cur, job_id)
 
     def artifact(self, job_id, user_id, fmt):
         """取得已完成任务中指定成品的相对存储键和字节数。"""

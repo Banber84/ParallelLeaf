@@ -2,6 +2,7 @@
 # -*- coding:utf-8 -*-
 
 # @contributor QiHao
+# @contributor Banber84
 
 """使用临时 MySQL 库、独立 HTTP 服务进程与 Worker 验证持久化契约。"""
 
@@ -20,6 +21,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
+import deepl
 import httpx
 import pymupdf
 from defusedxml.ElementTree import fromstring
@@ -31,9 +33,15 @@ from migrate import migrate
 from tests.test_worker import FIXTURES, make_book_samples
 from worker import queue
 from worker.database_worker import run_claim
+from worker.heartbeat import WorkerHeartbeat
 from worker.maintenance import expire_uploads, orphans
 from worker.parsers import Chapter, parse_book
-from worker.translation import TranslationError, pieces
+from worker.translation import (
+    TranslationError,
+    deepl_translator,
+    fixture_translator,
+    pieces,
+)
 
 BACKEND = Path(__file__).resolve().parents[1]
 
@@ -41,10 +49,11 @@ BACKEND = Path(__file__).resolve().parents[1]
 @unittest.skipUnless(
     os.getenv("PL_TEST_MYSQL") == "1", "设置 PL_TEST_MYSQL=1 运行独立 MySQL 验收"
 )
-class DatabaseTests(unittest.TestCase):
+class DatabaseCase(unittest.TestCase):
     """每个用例创建专用数据库，结束时仅移除该库。"""
 
     def setUp(self):
+        get_settings.cache_clear()
         db_name = "pl_test_" + uuid.uuid4().hex
         admin = self.enterContext(connect())
         with admin.cursor() as cur:
@@ -59,11 +68,26 @@ class DatabaseTests(unittest.TestCase):
                     "STORAGE_ROOT": str(self.root),
                     "COOKIE_SECURE": "false",
                     "ALLOWED_ORIGIN": "",
+                    "MONITOR_TOKEN": "",
+                    "MAIL_MODE": "disabled",
                 },
             )
         )
         get_settings.cache_clear()
         self.addCleanup(get_settings.cache_clear)
+
+    @staticmethod
+    def drop_database(admin, name):
+        """清理本用例创建的随机数据库。"""
+        with admin.cursor() as cur:
+            cur.execute(f"DROP DATABASE {name}")
+
+
+class DatabaseTests(DatabaseCase):
+    """通过独立 HTTP 服务验收现有账号、任务及 Worker。"""
+
+    def setUp(self):
+        super().setUp()
         migrate()
         self.socket = self.enterContext(socket.socket())
         self.socket.bind(("127.0.0.1", 0))
@@ -75,12 +99,6 @@ class DatabaseTests(unittest.TestCase):
         self.auth(self.client, self.credentials)
         self.txt = (FIXTURES / "harbor.txt").read_bytes()
         self.mapping = json.loads((FIXTURES / "harbor-zh.json").read_bytes())
-
-    @staticmethod
-    def drop_database(admin, name):
-        """清理本用例创建的随机数据库。"""
-        with admin.cursor() as cur:
-            cur.execute(f"DROP DATABASE {name}")
 
     def client_device(self):
         """建立独立 Cookie 容器。"""
@@ -262,6 +280,7 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(self.client.get("auth/me").status_code, 401)
         first = device.get("jobs?limit=1").json()
         rest = device.get("jobs", params={"cursor": first["next_cursor"]}).json()
+        self.assertEqual((first["total"], rest["total"]), (len(ids), len(ids)))
         self.assertEqual(
             [r["job_id"] for r in first["items"] + rest["items"]], ids[::-1]
         )
@@ -352,6 +371,40 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(
             self.client.get(path + "/download?format=epub").content, epub.read_bytes()
         )
+
+    def test_translation_failure_recovery(self):
+        """鉴权、额度及离线词典错误可区分，修复后手动续跑原任务。"""
+        job_id = self.create(self.upload("harbor.txt", self.txt)).json()["job_id"]
+        path = f"jobs/{job_id}"
+        with patch("worker.translation.deepl.DeepLClient") as client:
+            online = deepl_translator("mock")
+            client.return_value.translate_text.side_effect = [
+                deepl.AuthorizationException("sensitive-detail"),
+                deepl.QuotaExceededException("sensitive-detail"),
+            ]
+            for translate, code, hint in [
+                (online, "TRANSLATION_AUTH_FAILED", "密钥"),
+                (online, "TRANSLATION_QUOTA_EXCEEDED", "额度"),
+                (fixture_translator(b"{}"), "FIXTURE_TRANSLATION_MISSING", "离线词典"),
+            ]:
+                with self.assertLogs("worker.database_worker", "ERROR") as log:
+                    run_claim(queue.claim_next(), translate)
+                self.assertIn(code, log.output[0])
+                self.assertNotIn("sensitive-detail", "".join(log.output))
+                detail = self.client.get(path).json()
+                self.assertEqual(detail["status"], "failed")
+                error = detail["error"]
+                self.assertEqual(error["code"], code)
+                self.assertIn(hint, error["message"])
+                self.assertNotIn("sensitive-detail", error["message"])
+                self.assertTrue(error["retryable"])
+                self.assertIsNone(queue.claim_next())
+                retry = self.client.post(path + "/retry")
+                self.assertEqual(retry.status_code, 202)
+                self.assertEqual(retry.json()["job_id"], job_id)
+            self.assertEqual(client.return_value.translate_text.call_count, 2)
+        self.process_once()
+        self.assertEqual(self.client.get(path).json()["status"], "succeeded")
 
     def test_split_paragraph_and_renewal(self):
         """慢批次运行期间续租，跨批失败的长段仅在重组完整后计入进度。"""
@@ -501,6 +554,139 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(self.client.get("auth/me").json()["nickname"], "")
         self.assertEqual(self.client.get("jobs").json()["items"], [])
 
+    def test_reading_progress(self):
+        """两台设备续读同一本书，拒绝跨账号、越界与过期写入。"""
+        job_id = self.create(self.upload("book.txt", self.txt)).json()["job_id"]
+        path = f"jobs/{job_id}/reading-progress"
+        position = dict(chapter_order=2, paragraph_order=3, language="zh", version=0)
+        device = self.client_device()
+        self.assertEqual(device.get(path).status_code, 401)
+        self.assertEqual(device.put(path, json=position).status_code, 401)
+        device.post("auth/login", json=self.credentials).raise_for_status()
+        self.assertEqual(device.get(path).status_code, 409)
+        self.assertEqual(device.put(path, json=position).status_code, 409)
+        self.process_once()
+        migrate()
+        self.assertIsNone(device.get(path).json())
+        for invalid in [
+            {"chapter_order": 4}, {"paragraph_order": 4}, {"language": "fr"},
+            {"version": -1}, {"paragraph_order": True}, {"user_id": 2},
+        ]:
+            self.assertEqual(device.put(path, json=position | invalid).status_code, 422)
+        saved = self.client.put(path, json=position).raise_for_status().json()
+        self.assertEqual(saved["version"], 1)
+        self.assertTrue(saved["updated_at"].endswith("Z"))
+        self.assertEqual(device.get(path).json(), saved)
+        other = self.client_device()
+        self.auth(other, {**self.credentials, "username": "OtherReader"})
+        self.assertEqual(other.get(path).status_code, 404)
+        self.assertEqual(other.put(path, json=position).status_code, 404)
+        stale = device.put(path, json=position)
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(stale.json()["error"]["code"], "READING_PROGRESS_CONFLICT")
+
+        def update(client, chapter):
+            return client.put(path, json=position | {"chapter_order": chapter, "version": 1})
+
+        with ThreadPoolExecutor(2) as pool:
+            replies = list(pool.map(update, [self.client, device], [1, 3]))
+        self.assertCountEqual([r.status_code for r in replies], [200, 409])
+        latest = next(r.json() for r in replies if r.status_code == 200)
+        self.assertEqual(latest["version"], 2)
+        self.stop_process(self.api)
+        self.start_api()
+        self.assertEqual(self.client.get(path).json(), latest)
+        self.assertEqual(self.client.delete(f"jobs/{job_id}").status_code, 204)
+        self.assertEqual(device.get(path).status_code, 404)
+        with transaction() as cur:
+            cur.execute("SELECT job_id FROM reading_progress")
+            self.assertFalse(cur.fetchall())
+
+    def test_admin_monitor(self):
+        """验证关闭监控、独立鉴权、队列统计、过期租约与本机命令行。"""
+        path = "admin/monitor"
+        self.assertEqual(self.client.get(path).status_code, 404)
+        self.stop_process(self.api)
+        token = uuid.uuid4().hex
+        self.enterContext(patch.dict(os.environ, {"MONITOR_TOKEN": token}))
+        self.start_api()
+        headers = {"Authorization": f"Bearer {token}"}
+        for options in [{}, {"headers": {"Authorization": "Bearer wrong"}}, {"params": {"token": token}}]:
+            self.assertEqual(self.client.get(path, **options).status_code, 401)
+        admin = self.client_device()
+        empty = admin.get(path, headers=headers).raise_for_status()
+        self.assertEqual(empty.headers["cache-control"], "no-store")
+        self.assertEqual(empty.json()["workers"], [])
+        self.assertIsNone(empty.json()["queue"]["oldest_pending_seconds"])
+
+        completed = self.create(self.upload("private-title.txt", self.txt)).json()["job_id"]
+        self.process_once()
+        self.create(self.upload("failed.txt", b"Failure.")).raise_for_status()
+        queue.fail(queue.claim_next(), "TRANSLATION_AUTH_FAILED", True)
+        self.create(self.upload("running.txt", b"Running.")).raise_for_status()
+        claim = queue.claim_next()
+        self.create(self.upload("pending.txt", b"Pending.")).raise_for_status()
+        with transaction() as cur:
+            cur.execute(
+                "UPDATE translation_jobs SET lease_expires_at=UTC_TIMESTAMP(6) WHERE id=%s",
+                (claim.id,),
+            )
+            cur.execute(
+                """INSERT INTO worker_heartbeats
+                   (worker_id,translation_mode,state,last_seen_at) VALUES
+                   (UUID(),'deepl','busy',UTC_TIMESTAMP(6)-INTERVAL 31 SECOND),
+                   (UUID(),'deepl','idle',UTC_TIMESTAMP(6)-INTERVAL 2 DAY)"""
+            )
+        result = admin.get(path, headers=headers).raise_for_status()
+        for private in (token, self.credentials["username"], completed, claim.id, "private-title", "Running."):
+            self.assertNotIn(private, result.text)
+        data = result.json()
+        self.assertCountEqual([r["state"] for r in data["workers"]], ["stopped", "offline"])
+        self.assertGreater(data["artifact_bytes"], 0)
+        self.assertGreater(data["upload_bytes"], len(self.txt))
+        self.assertEqual(data["failures"], {"TRANSLATION_AUTH_FAILED": 1})
+        for field in ("pending", "running", "succeeded", "failed", "parsing", "expired_leases", "retryable"):
+            self.assertEqual(data["queue"][field], 1, field)
+        self.assertGreaterEqual(data["queue"]["oldest_pending_seconds"], 0)
+        command = [sys.executable, "-m", "api.monitor", "--port", str(self.socket.getsockname()[1])]
+        for value, code in [(token, 0), ("wrong", 1)]:
+            cli = subprocess.run(
+                command, cwd=BACKEND, env={**os.environ, "MONITOR_TOKEN": value},
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(cli.returncode, code, cli.stderr)
+            self.assertNotIn(token, cli.stdout + cli.stderr)
+            if code == 0:
+                for label in ("心跳超时", "TRANSLATION_AUTH_FAILED", "租约过期", "已停止"):
+                    self.assertIn(label, cli.stdout)
+
+    def test_worker_heartbeat(self):
+        """空闲、处理、恢复空闲与正常停止时上报状态，清理旧进程心跳。"""
+        with transaction() as cur:
+            cur.execute(
+                """INSERT INTO worker_heartbeats
+                   (worker_id,translation_mode,state,last_seen_at)
+                   VALUES (UUID(),'fixture','busy',UTC_TIMESTAMP(6)-INTERVAL 2 DAY)"""
+            )
+
+        def wait_for(state):
+            for _ in range(100):
+                with transaction() as cur:
+                    cur.execute("SELECT state,last_run_ms FROM worker_heartbeats")
+                    rows = cur.fetchall()
+                if len(rows) == 1 and rows[0]["state"] == state:
+                    return rows[0]
+                time.sleep(0.02)
+            self.fail(f"未等到状态 {state}")
+
+        with WorkerHeartbeat("fixture") as worker:
+            self.assertIsNone(wait_for("idle")["last_run_ms"])
+            worker.update("busy")
+            wait_for("busy")
+            worker.update("idle")
+            self.assertIsNotNone(wait_for("idle")["last_run_ms"])
+        wait_for("stopped")
+
     def test_schema(self):
         """核对业务表、注释、章段唯一键和任务扫描所需的复合索引。"""
         with transaction() as cur:
@@ -514,12 +700,17 @@ class DatabaseTests(unittest.TestCase):
                     "user_sessions",
                     "account_recovery",
                     "account_profiles",
+                    "user_emails",
+                    "email_verifications",
+                    "email_send_limits",
                     "job_uploads",
                     "upload_digests",
                     "translation_jobs",
                     "job_chapters",
                     "job_paragraphs",
                     "job_artifacts",
+                    "reading_progress",
+                    "worker_heartbeats",
                     "schema_migrations",
                 },
             )
@@ -537,6 +728,8 @@ class DatabaseTests(unittest.TestCase):
             self.assertTrue(
                 {
                     ("job_chapters", 0, "job_id,chapter_order"),
+                    ("user_emails", 0, "normalized_email"),
+                    ("email_verifications", 0, "user_id,purpose"),
                     ("job_paragraphs", 0, "chapter_id,paragraph_order"),
                     ("job_artifacts", 0, "job_id,format"),
                     ("job_uploads", 0, "id,user_id"),
@@ -559,10 +752,16 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(other.delete(path).json()["error"]["code"], "JOB_NOT_FOUND")
         self.assertEqual(self.client.get(path + "/download?format=pdf").status_code, 200)
         keep = self.create(self.upload("keep.txt", b"A different story.")).json()["job_id"]
+        first = self.client.get("jobs?limit=1").json()
+        self.assertEqual(first["total"], 2)
+        cursor = {"cursor": first["next_cursor"]}
+        self.assertEqual(other.get("jobs", params=cursor).json()["total"], 0)
         with ThreadPoolExecutor(2) as pool:
             replies = list(pool.map(self.client.delete, [path, path]))
         self.assertCountEqual([r.status_code for r in replies], [204, 404])
         self.assertEqual([j["job_id"] for j in self.client.get("jobs").json()["items"]], [keep])
+        rest = self.client.get("jobs", params=cursor).json()
+        self.assertEqual((rest["items"], rest["total"]), ([], 1))
         for endpoint in (path, path + "/preview", path + "/download?format=pdf"):
             self.assertEqual(self.client.get(endpoint).status_code, 404)
         self.assertEqual(self.client.post(path + "/retry").status_code, 404)
@@ -581,6 +780,47 @@ class DatabaseTests(unittest.TestCase):
         with self.assertLogs("worker.database_worker", "INFO"):
             run_claim(claim, Mock(side_effect=AssertionError("不应重新翻译")))
         self.assertEqual(self.client.get("jobs/" + keep).status_code, 404)
+
+    def test_delete_between_translation_batches(self):
+        """同一段过滤出 51 个片段，第一批送译时删除任务，阻止第二批。"""
+        parts = [f"English{i}" for i in range(51)]
+        upload = self.upload("mixed.txt", "中".join(parts).encode())
+        job_id = self.create(upload).json()["job_id"]
+        path = f"jobs/{job_id}"
+        requests = []
+        deleted = []
+
+        def translate(batch):
+            requests.append(batch)
+            if len(requests) == 1:
+                deleted.append(self.client.delete(path).status_code)
+            return ["译文"] * len(batch)
+
+        with self.assertLogs("worker.database_worker", "INFO"):
+            run_claim(queue.claim_next(), translate)
+        self.assertEqual(deleted, [204])
+        self.assertEqual([len(batch) for batch in requests], [50])
+        self.assertEqual(requests[0], parts[:50])
+        self.assertEqual(self.client.get(path).status_code, 404)
+        self.assertFalse((self.root / "artifacts" / job_id).exists())
+
+    def test_delete_during_translation_backoff(self):
+        """限流等待期间删除任务，重试前校验租约并停止请求。"""
+        job_id = self.create(self.upload("harbor.txt", self.txt)).json()["job_id"]
+        path = f"jobs/{job_id}"
+        with (
+            patch("worker.translation.deepl.DeepLClient") as client,
+            patch("worker.translation.sleep") as wait,
+            self.assertLogs("worker.database_worker", "INFO"),
+        ):
+            send = client.return_value.translate_text
+            send.side_effect = deepl.TooManyRequestsException("模拟限流")
+            wait.side_effect = lambda _: self.client.delete(path).raise_for_status()
+            run_claim(queue.claim_next(), deepl_translator("mock"))
+        wait.assert_called_once()
+        send.assert_called_once()
+        self.assertEqual(self.client.get(path).status_code, 404)
+        self.assertIsNone(queue.claim_next())
 
     def test_legacy_digest(self):
         """补录升级前原书，改名重传后复用已有任务。"""

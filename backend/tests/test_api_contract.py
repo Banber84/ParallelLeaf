@@ -127,6 +127,8 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
         self.check_equal("跨来源删除被拒绝", forbidden.status_code, 403)
         deleted = await self.client.delete(path)
         self.check_equal("删除排队任务", (deleted.status_code, deleted.content), (204, b""))
+        history = (await self.client.get(f"{PREFIX}/jobs")).json()
+        self.check_equal("删除最后一条任务后的总数", history["total"], 0)
         self.check_equal("已删除任务再次删除", (await self.client.delete(path)).status_code, 404)
         self.check_equal("原书已清理", list(self.root.rglob(f"{upload}.txt")), [])
         old = await self.client.post(f"{PREFIX}/jobs", json={"upload_id": upload})
@@ -155,6 +157,7 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
             for item in [first["items"][0], second["items"][0]]
         ]
         self.check_equal("跨页读取顺序", order, ["新任务", "旧任务"])
+        self.check_equal("两页均返回全部任务数", (first["total"], second["total"]), (2, 2))
         self.check_equal("末页游标", second["next_cursor"], None)
         naive = json.dumps({"c": "2026-01-01", "id": ids[0]}).encode()
         for label, cursor in [
@@ -175,11 +178,9 @@ class ApiContractTests(unittest.IsolatedAsyncioTestCase):
             201,
         )
         await self.client.post(f"{PREFIX}/auth/login", json=other)
-        self.check_equal(
-            "新账号的历史任务列表",
-            (await self.client.get(f"{PREFIX}/jobs")).json()["items"],
-            [],
-        )
+        history = (await self.client.get(f"{PREFIX}/jobs")).json()
+        self.check_equal("新账号的历史任务列表", history["items"], [])
+        self.check_equal("新账号的任务总数", history["total"], 0)
         for label, suffix in [
             ("详情", ""),
             ("预览", "/preview"),

@@ -1,4 +1,8 @@
 <!-- @contributor QiHao -->
+<script setup lang="ts">
+import LeafMark from './LeafMark.vue'
+</script>
+
 <template>
-  <span class="brand"><i class="leaf-mark" aria-hidden="true"></i><span>ParallelLeaf</span></span>
+  <span class="brand"><LeafMark /><span>ParallelLeaf</span></span>
 </template>

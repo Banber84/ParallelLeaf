@@ -15,6 +15,7 @@ export function useUploadCheck() {
   function reset() {
     current?.abort()
     clearTimeout(expiry)
+    file.value = undefined
     result.value = undefined
     checking.value = false
     error.value = ''
@@ -41,5 +42,5 @@ export function useUploadCheck() {
     }
   }
   onScopeDispose(reset)
-  return { file, result, checking, error, select, invalidate }
+  return { file, result, checking, error, select, invalidate, clear: reset }
 }

@@ -10,13 +10,20 @@ from fastapi.responses import JSONResponse
 
 from api.config import get_settings
 from api.errors import ErrorCode, error_body, register_error_handlers
-from api.routers import auth, jobs, uploads
+from api.fixture_mail import FixtureMailbox
+from api.routers import auth, email, jobs, monitor, uploads
+from api.smtp_mail import SMTPMailer
 
 
 def create_app() -> FastAPI:
     """创建并配置 FastAPI 应用实例。"""
     settings = get_settings()
     app = FastAPI(title=settings.app_name)
+    app.state.mailer = None
+    if settings.mail_mode == "fixture":
+        app.state.mailer = FixtureMailbox()
+    elif settings.mail_mode == "smtp":
+        app.state.mailer = SMTPMailer(settings)
 
     @app.middleware("http")
     async def check_origin(request: Request, call_next):
@@ -37,8 +44,10 @@ def create_app() -> FastAPI:
 
     register_error_handlers(app)
     app.include_router(auth.router, prefix="/api/v1")
+    app.include_router(email.router, prefix="/api/v1")
     app.include_router(uploads.router, prefix="/api/v1")
     app.include_router(jobs.router, prefix="/api/v1")
+    app.include_router(monitor.router, prefix="/api/v1")
     return app
 
 

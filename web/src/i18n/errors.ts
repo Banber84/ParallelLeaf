@@ -3,6 +3,11 @@ import { locale } from '../composables/usePreferences'
 import { t } from './messages'
 
 const errors: Record<string, string> = {
+  MAIL_DISABLED: 'Email delivery is disabled. Please contact the administrator.',
+  MAIL_DELIVERY_FAILED: 'Unable to send the code. Try again later.',
+  EMAIL_VERIFICATION_FAILED: 'The code is incorrect or has expired.',
+  EMAIL_BINDING_CONFLICT: 'Check your linked email or try a different address.',
+  EMAIL_RATE_LIMITED: 'Too many requests. Please wait before requesting another code.',
   RECOVERY_FAILED: 'Unable to reset the password. Check the username and all three answers, or try again later.',
   INVALID_CURRENT_PASSWORD: 'The current password is incorrect.',
   INVALID_CREDENTIALS: 'Incorrect username or password.',
@@ -28,6 +33,9 @@ const errors: Record<string, string> = {
   UNSUPPORTED_LANGUAGE_PAIR: 'Only English to Chinese is supported.',
   ARTIFACT_UNAVAILABLE: 'This download is temporarily unavailable. Try again later.',
   TRANSLATION_TIMEOUT: 'Translation timed out.',
+  TRANSLATION_AUTH_FAILED: 'Ask the administrator to check the translation service credentials, then retry.',
+  TRANSLATION_QUOTA_EXCEEDED: 'The translation quota is exhausted. Retry when more quota is available.',
+  FIXTURE_TRANSLATION_MISSING: 'Ask the administrator to update the offline dictionary or switch translation modes, then retry.',
   TRANSLATION_RATE_LIMITED: 'The translation service is rate-limited. Try again later.',
   TRANSLATION_UNAVAILABLE: 'The translation service is unavailable.',
   EXPORT_FAILED: 'The bilingual book could not be exported.',

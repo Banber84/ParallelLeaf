@@ -1,6 +1,6 @@
 # 单机 Docker Compose 部署
 
-本指南适用于安装了 Docker Engine 和 Compose v2 插件的单机环境。所有命令在仓库根目录执行。首次构建需要联网拉取镜像和锁文件中的依赖。根目录 `.env` 中的 `DEEPL_AUTH_KEY` 留空时，Worker 使用《The Harbor Notebook》的固定译文，适合先验证上传、预览和下载。
+本指南适用于安装了 Docker Engine 和 Compose v2 插件的单机环境。所有命令在仓库根目录执行。首次构建需要联网拉取镜像和锁文件中的依赖。根目录的配置示例使用 `TRANSLATION_MODE=fixture`，通过《The Harbor Notebook》的固定译文验证上传、预览和下载。
 
 ## 首次启动
 
@@ -29,12 +29,44 @@
 
 ## 翻译其他电子书
 
-在根目录 `.env` 填写有效的 `DEEPL_AUTH_KEY`，并确保 Worker 可访问 DeepL。密钥只传给 Worker。整套服务已运行时，使用以下命令更新 Worker。清空密钥后再次更新即可切回样书模式。
+在根目录 `.env` 设置 `TRANSLATION_MODE=deepl` 和有效的 `DEEPL_AUTH_KEY`，并确保 Worker 可访问 DeepL。密钥只传给 Worker。整套服务已运行时，使用以下命令更新 Worker。切回样书模式时改为 `TRANSLATION_MODE=fixture` 并再次更新。
+
+升级时，未设置 `TRANSLATION_MODE` 的旧部署默认使用 DeepL。密钥为空时 Worker 在认领任务前退出。原先留空密钥进行离线验收的环境需要显式设置 `TRANSLATION_MODE=fixture`。使用 `docker compose logs --tail=20 worker` 确认启动模式。
 
 ```bash
 docker compose config --quiet
 docker compose up -d --no-deps worker
 ```
+
+## 邮箱功能联调
+
+升级先应用 `007_account_email.sql`。保持默认 `MAIL_MODE=disabled` 即可兼容原有部署，邮件写接口返回 `503 MAIL_DISABLED`。已有绑定的账号关闭发信后无法使用邮箱找回密码。
+
+接入个人 163 邮箱时，按[后端投递说明](../backend/README.md#163-邮箱投递)将 `MAIL_MODE=smtp`、`EMAIL_CODE_SECRET`、`SMTP_USERNAME`、`SMTP_PASSWORD` 和 `SMTP_TIMEOUT_SECONDS` 写入**仓库根目录**的 `.env`。授权码与验证码密钥使用不同的值。Compose 只向 API 容器注入邮件配置，服务器需能访问 `smtp.163.com:465`。在仓库根目录运行以下命令更新服务并检查认证。
+
+```bash
+docker compose config --quiet
+docker compose up -d --build api
+docker compose exec api python -m api.smtp_mail
+```
+
+需验证真实投递时，可显式运行 `docker compose exec api python -m api.smtp_mail --send-to-self` 向发件邮箱自身发送一封邮件。避免在共享终端打印完整的 Compose 配置或授权码。
+
+仅在隔离环境下可在根目录 `.env` 设置 `MAIL_MODE=fixture` 和独立的 `EMAIL_CODE_SECRET`（用 `openssl rand -hex 32` 生成）。公网环境不要使用模拟收件箱。模拟邮件只在当前 API 进程的内存中可读，重启后丢失。完整流程使用[进程内联调](../backend/README.md#模拟邮件联调)。
+
+## 阅读进度与管理员监控
+
+启动新版服务前确认 `migrate` 已应用或核对 `005_reading_progress.sql` 与 `006_worker_heartbeats.sql`。在旧设备上打开已有任务后，再用相同账号在第二台设备检查阅读位置和语言模式。历史任务无需重新翻译。
+
+监控默认关闭。需要启用时，使用 `openssl rand -hex 32` 生成独立令牌，写入根目录 `.env` 的 `MONITOR_TOKEN`，重新创建 API 容器。Compose 只将令牌注入 API。请勿将令牌写入浏览器、网址或共享报告。
+
+```bash
+docker compose up -d --no-deps api
+docker compose exec api python -m api.monitor
+docker compose exec api python -m api.monitor --watch 5
+```
+
+第一条监控命令输出一次表格，第二条每 5 秒刷新。也可以通过 HTTPS 调用 `GET /api/v1/admin/monitor` 并在请求头传入 `Authorization: Bearer <MONITOR_TOKEN>`。将令牌清空后重新创建 API 容器即可关闭入口。监控故障不会停止翻译。
 
 ## 访问地址与升级
 
@@ -76,7 +108,9 @@ docker compose up -d --no-build --wait --wait-timeout 180
 
 ## 测试环境自动部署
 
-[Deploy staging 工作流](../.github/workflows/deploy-staging.yml)在 `develop` 的推送通过 CI 后构建同一提交的 Web 和后端镜像，再通过 SSH 更新测试主机。服务器使用限时 HTTPS 链接下载应用镜像包，并复用本地的 MySQL 8.4 镜像。GitHub 从默认分支读取 `workflow_run` 的工作流定义。推送给测试环境的提交也需要带有对应的 Compose 配置和部署脚本。
+[Deploy staging 工作流](../.github/workflows/deploy-staging.yml)默认手动运行。等 `develop` 最新提交的推送 CI 通过后，在 GitHub 的 Actions → Deploy staging 中点击“Run workflow”，选择 `develop` 并确认。工作流会核对该提交的 CI 结果。若构建期间 `develop` 有新提交，工作流会跳过服务器更新。请等待新提交通过 CI 后重新运行。
+
+需要恢复自动部署时，在 Settings → Secrets and variables → Actions → Variables 中将仓库变量 `STAGING_AUTO_DEPLOY` 设为 `true`。设为 `false` 或删除该变量即可恢复手动模式。手动模式下，CI 完成后触发的部署作业会显示为跳过。
 
 1. 在目标 Linux 主机准备 Docker、Compose v2.24.4 或更新版本、Python 3、Bash、tar 和 curl，并确认主机能访问 GitHub Actions 的产物下载地址。创建部署账号和独立的测试目录，账号应能通过 SSH 登录、写入目录并操作 Docker。在目录中按[部署配置示例](../.env.example)建立 `.env`，填写两组测试数据库密码。如与其他环境共用主机，选择未被占用的 `WEB_PORT`。公网 HTTPS 沿用上文反向代理配置。
 
@@ -94,8 +128,8 @@ docker compose up -d --no-build --wait --wait-timeout 180
    | 密钥 | `STAGING_SSH_KEY` | 对应部署公钥的专用私钥，供 Actions 非交互登录。 |
 
    构建默认面向 `linux/amd64`。ARM64 主机在仓库级 Actions Variables 中设置 `STAGING_PLATFORM=linux/arm64`。如果主机只能从局域网访问，在局域网内为此部署作业配置专用的自托管 runner，并在仓库级变量 `STAGING_DEPLOY_RUNNER` 指定其标签。该 runner 需能使用 Docker、Bash、tar、gzip、SSH 客户端和 GitHub CLI，也需能访问构建所用的镜像仓库和依赖源。
-3. 推送或合入一项改动到 `develop`，在 GitHub Actions 查看 CI 和 Deploy staging。Runner 用提交 SHA 标记两个应用镜像，并将压缩镜像保存为保留一天的 Actions 产物。工作流先检查测试主机上已加载 MySQL 镜像，再下载和导入应用镜像并执行 Compose 更新。
+3. 按本节开头的步骤触发部署。Runner 用提交 SHA 标记两个应用镜像，并将压缩镜像保存为保留一天的 Actions 产物。工作流先检查测试主机上已加载的 MySQL 镜像，再通过限时 HTTPS 链接下载和导入应用镜像并执行 Compose 更新。
 
-[测试环境 Compose 配置](../compose.staging.yaml)使用独立项目名 `parallelleaf-staging` 和相应的数据卷，并关闭 MySQL 的宿主机端口映射。Worker 每次部署都读取服务器部署目录下的 `.env`。填有 `DEEPL_AUTH_KEY` 时使用 DeepL，留空时使用样书固定译文。
+[测试环境 Compose 配置](../compose.staging.yaml)使用独立项目名 `parallelleaf-staging` 和相应的数据卷，并关闭 MySQL 的宿主机端口映射。每次部署从服务器部署目录下的 `.env` 读取 `TRANSLATION_MODE` 和 `DEEPL_AUTH_KEY`，模式选择与单机部署一致。
 
-每次部署通过 Web 入口注册新验收账号、创建一条样书任务，并验证双语预览和两个下载文件。配置 DeepL 时，这次验收也会调用实际翻译接口。验收记录保存在测试数据库，成功部署的提交 SHA 记录在服务器部署目录的 `.deployed-sha`。启动或验收失败时，Actions 输出 Compose 状态和服务日志，数据库迁移后的回退仍需按上节的兼容性和备份要求处理。
+每次部署通过 Web 入口注册新验收账号、创建一条样书任务，并验证双语预览和两个下载文件。使用 `deepl` 模式时，这次验收也会调用实际翻译接口。验收记录保存在测试数据库，成功部署的提交 SHA 记录在服务器部署目录的 `.deployed-sha`。启动或验收失败时，Actions 输出 Compose 状态和服务日志，数据库迁移后的回退仍需按上节的兼容性和备份要求处理。

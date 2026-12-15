@@ -6,7 +6,6 @@
 """通过 python -m worker 运行一本本地电子书。"""
 
 import argparse
-import hashlib
 import sys
 from pathlib import Path
 from xml.etree.ElementTree import ParseError
@@ -14,7 +13,7 @@ from zipfile import BadZipFile
 
 from api.config import get_settings
 from worker.pipeline import run_book
-from worker.translation import deepl_translator, fixture_translator
+from worker.translation import create_translator
 
 
 def main() -> int:
@@ -27,15 +26,7 @@ def main() -> int:
     )
     args = parser.parse_args()
     try:
-        if args.translations:
-            raw = args.translations.read_bytes()
-            profile = "fixture-v1:" + hashlib.sha256(raw).hexdigest()
-            translate = fixture_translator(raw)
-        else:
-            profile = "deepl:EN:ZH-HANS:v1"
-            translate = deepl_translator(
-                get_settings().deepl_auth_key.get_secret_value()
-            )
+        profile, translate = create_translator(get_settings(), args.translations)
         job = run_book(args.source, args.output, profile, translate)
     except (
         ValueError,

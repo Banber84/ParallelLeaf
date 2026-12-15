@@ -16,6 +16,8 @@ from api.schemas.jobs import (
     JobDetail,
     JobListResponse,
     PreviewResponse,
+    ReadingPosition,
+    ReadingProgress,
     RetryResponse,
 )
 from api.services import job_service
@@ -86,6 +88,27 @@ def preview(
     return job_service.get_preview(
         job_id, chapter_order, page, page_size, user, repos
     )
+
+
+@router.get("/jobs/{job_id}/reading-progress")
+def reading_progress(
+    job_id: str,
+    user: UserRecord = Depends(get_current_user),
+    repos: Repositories = Depends(get_repositories),
+) -> ReadingProgress | None:
+    """读取本人的阅读位置，首次阅读返回 null。"""
+    return job_service.reading_progress(job_id, user, repos)
+
+
+@router.put("/jobs/{job_id}/reading-progress")
+def save_progress(
+    job_id: str,
+    position: ReadingPosition,
+    user: UserRecord = Depends(get_current_user),
+    repos: Repositories = Depends(get_repositories),
+) -> ReadingProgress:
+    """按版本更新阅读位置，拒绝其他设备基于旧版本提交的覆盖。"""
+    return job_service.save_progress(job_id, position, user, repos)
 
 
 @router.post("/jobs/{job_id}/retry", status_code=202, response_model=RetryResponse)

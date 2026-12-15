@@ -48,6 +48,12 @@ services:
       <<: *backend-env
       ALLOWED_ORIGIN: ${ALLOWED_ORIGIN:-http://127.0.0.1:8080}
       COOKIE_SECURE: "${COOKIE_SECURE:-false}"
+      MONITOR_TOKEN: "${MONITOR_TOKEN:-}"
+      MAIL_MODE: "${MAIL_MODE:-disabled}"
+      EMAIL_CODE_SECRET: "${EMAIL_CODE_SECRET:-}"
+      SMTP_USERNAME: "${SMTP_USERNAME:-}"
+      SMTP_PASSWORD: "${SMTP_PASSWORD:-}"
+      SMTP_TIMEOUT_SECONDS: "${SMTP_TIMEOUT_SECONDS:-10}"
     volumes:
       - books:/data/books
     depends_on:
@@ -64,15 +70,9 @@ services:
     restart: unless-stopped
     environment:
       <<: *backend-env
+      TRANSLATION_MODE: "${TRANSLATION_MODE:-deepl}"
       DEEPL_AUTH_KEY: "${DEEPL_AUTH_KEY:-}"
-    command:
-      - sh
-      - -ec
-      - |
-        if [ -n "$${DEEPL_AUTH_KEY}" ]; then
-          exec python -m worker.database_worker
-        fi
-        exec python -m worker.database_worker --translations tests/fixtures/harbor-zh.json
+    command: ["python", "-m", "worker.database_worker"]
     volumes:
       - books:/data/books
     depends_on:

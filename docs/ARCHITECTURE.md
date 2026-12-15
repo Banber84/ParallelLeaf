@@ -125,7 +125,7 @@ stateDiagram-v2
 | `succeeded` | 原译文完整，EPUB 和 PDF 均已生成、校验并登记。开放预览和下载。 |
 
 1. **认领与续租**。Worker 在短事务中按 `created_at, id` 选取 `pending` 任务，用 `SELECT … FOR UPDATE SKIP LOCKED` 认领，写入本次 `claim_token` 和 `lease_expires_at` 后提交。首次认领同时将阶段设为 `parsing`。翻译调用和文件生成在事务外执行。运行期间续租，完成或失败时清空令牌和租约。保存段落、登记成品和提交状态前，在同一写入事务内锁定任务并校验租约及令牌。Worker 在启动时及运行期间定期检查过期任务，将仍然过期的 `running` 任务记为 `failed`，错误码为 `WORKER_INTERRUPTED`。这时用户可以从原任务重试。 [MySQL 锁定读取](https://dev.mysql.com/doc/refman/8.4/en/innodb-locking-reads.html)
-2. **解析与翻译**。将归一化后的章节和段落一次提交，并在同一事务推进阶段。恢复时，可复用已提交的章节和段落。每批翻译按段落 ID 校验返回结果，只补写 `target_text` 为空的段落。进度从数据库计算，`target_text` 非空的段落计为已完成。
+2. **解析与翻译**。将归一化后的章节和段落一次提交，并在同一事务推进阶段。恢复时，可复用已提交的章节和段落。过滤混排文本后，Worker 在每次送译前校验令牌并续租，包括同一段拆出的后续批次和自动重试。检查事务提交后才调用翻译服务。每批翻译按段落 ID 校验返回结果，只补写 `target_text` 为空的段落。进度从数据库计算，`target_text` 非空的段落计为已完成。
 3. **成品登记**。每种成品先写到当前执行实例的临时路径，完成校验后在同一文件系统内移到独立的最终路径，再登记到数据库。同一任务和格式只有一条已登记记录。重试时验证已登记文件是否可用，仅生成缺失或不可用的格式。最后一个成品的登记和任务成功状态在同一事务内提交。
 4. **重复请求**。重试接口在数据库中按账号、任务 ID、`failed` 状态和可重试标记条件更新。首次请求将任务改为 `pending` 并清空旧错误。并发到达的重复请求返回 `409`，页面重新查询当前状态。
 
@@ -141,6 +141,8 @@ stateDiagram-v2
 erDiagram
     USERS ||--o| ACCOUNT_PROFILES : 填写
     USERS ||--o| ACCOUNT_RECOVERY : 配置
+    USERS ||--o| USER_EMAILS : 绑定
+    USERS ||--o{ EMAIL_VERIFICATIONS : 验证
     USERS ||--o{ USER_SESSIONS : 创建
     USERS ||--o{ JOB_UPLOADS : 上传
     USERS ||--o{ TRANSLATION_JOBS : 拥有
@@ -149,6 +151,7 @@ erDiagram
     TRANSLATION_JOBS ||--o{ JOB_CHAPTERS : 包含
     JOB_CHAPTERS ||--o{ JOB_PARAGRAPHS : 包含
     TRANSLATION_JOBS ||--o{ JOB_ARTIFACTS : 生成
+    TRANSLATION_JOBS ||--o| READING_PROGRESS : 续读
 
     SCHEMA_MIGRATIONS {
         varchar name PK
@@ -170,6 +173,25 @@ erDiagram
         varchar answers_hash
         tinyint failures
         datetime blocked_until
+    }
+    USER_EMAILS {
+        bigint user_id PK, FK
+        varchar email
+        varchar normalized_email UK
+        datetime verified_at
+    }
+    EMAIL_VERIFICATIONS {
+        bigint user_id PK, FK
+        varchar purpose PK
+        varchar email
+        binary code_hash
+        tinyint attempts
+        datetime expires_at
+    }
+    EMAIL_SEND_LIMITS {
+        binary scope_hash PK
+        json sent_at
+        datetime expires_at
     }
     USER_SESSIONS {
         binary token_hash PK
@@ -216,6 +238,22 @@ erDiagram
         varchar storage_key UK
         bigint size_bytes
     }
+    READING_PROGRESS {
+        char job_id PK, FK
+        int chapter_order
+        int paragraph_order
+        varchar language
+        int version
+        datetime updated_at
+    }
+    WORKER_HEARTBEATS {
+        char worker_id PK
+        varchar translation_mode
+        varchar state
+        datetime started_at
+        datetime last_seen_at
+        bigint last_run_ms
+    }
 ```
 
 ### 数据字典
@@ -227,6 +265,9 @@ erDiagram
 | `users` 账号 | `id BIGINT UNSIGNED`，`username VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin`，`password_hash VARCHAR(255)`，`created_at DATETIME(6)`。用户名按原始大小写写入唯一列。 | FastAPI 在注册时写入。 |
 | `account_profiles` 个人资料 | `user_id BIGINT UNSIGNED` 主键及外键，无默认值。`nickname VARCHAR(64)` 和 `bio VARCHAR(300)` 默认空字符串。三列均不可空。 | 首次保存时创建，随后按账号覆盖。尚未保存资料的账号读取为空字符串，注销时级联删除。 |
 | `account_recovery` 找回资料 | `user_id BIGINT UNSIGNED` 主键及外键、`answers_hash VARCHAR(255)` 均无默认值。`failures TINYINT UNSIGNED` 默认 0。`blocked_until DATETIME(6)` 可空，默认 NULL。 | 注册时与账号一起创建。找回时更新次数与冷却时间。 |
+| `user_emails` 已验证邮箱 | 所有列不可空。`user_id BIGINT UNSIGNED` 为主键兼外键，`email VARCHAR(254)` 保存实际收件地址，均无默认值。`normalized_email VARCHAR(254)` 自动生成全小写唯一键，`verified_at DATETIME(6)` 默认为当前时间。 | API 验证通过后绑定，换绑时覆盖并刷新时间。解绑时删除，注销时级联删除。 |
+| `email_verifications` 待验证凭据 | 所有列不可空。外键 `user_id BIGINT UNSIGNED` 与 `purpose VARCHAR(24)` 组成主键。`email VARCHAR(254)`、`code_hash BINARY(32)`、`expires_at DATETIME(6)` 和主键均无默认值。`attempts TINYINT UNSIGNED` 默认 0。 | 申请时写入或覆盖，校验错误时递增。变更绑定或密码时在同一事务删除该账号所有验证码，注销时级联删除。 |
+| `email_send_limits` 发送频率 | 所有列不可空，无默认值。主键 `scope_hash BINARY(32)` 是来源或邮箱的带密钥摘要，`sent_at JSON` 保存窗口内的 Unix 秒时间戳数组，`expires_at DATETIME(6)` 标记窗口到期。 | 请求发信时锁定并更新。与账号无外键关联。后续发信前按到期时间分批清除过期凭据和限流记录。 |
 | `user_sessions` 登录会话 | `token_hash BINARY(32)`，`user_id BIGINT UNSIGNED`，`created_at`、`expires_at`、`revoked_at`。`revoked_at` 可空，空值表示尚未撤销。 | FastAPI 登录时创建，退出时撤销。 |
 | `upload_digests` 原书摘要 | `upload_id CHAR(36)` 主键及外键，`sha256 BINARY(32)` 有普通索引。两列不可空，无默认值。 | 上传通过预检时与原书记录一起登记，旧上传由迁移从共享卷补录，删除上传时级联清理。 |
 | `job_uploads` 已预检上传 | `id CHAR(36)`，`user_id BIGINT UNSIGNED`，`original_filename VARCHAR(255)`，`source_storage_key VARCHAR(255)`，`input_format VARCHAR(4)`，`size_bytes BIGINT UNSIGNED`，`created_at`，`expires_at`。`expires_at` 用于限制首次创建任务的时间。 | FastAPI 在检查通过且原书保存后创建。清理过程移除已到期且未使用的上传。 |
@@ -235,6 +276,8 @@ erDiagram
 | `job_chapters` 章节 | `id BIGINT UNSIGNED`，`job_id CHAR(36)`，`chapter_order INT UNSIGNED`，`title VARCHAR(255)`。缺少章名时生成“第 N 章”。 | Worker 解析后写入。 |
 | `job_paragraphs` 双语段落 | `id BIGINT UNSIGNED`，`chapter_id BIGINT UNSIGNED`，`paragraph_order INT UNSIGNED`，`source_text LONGTEXT`，`target_text LONGTEXT` 可空。 | Worker 解析时写原文，翻译批次完成后写译文。 |
 | `job_artifacts` 导出成品 | `job_id CHAR(36)`，`format VARCHAR(4)`，`storage_key VARCHAR(255)`，`size_bytes BIGINT UNSIGNED`，`created_at DATETIME(6)`。 | Worker 完成文件校验后登记，重建同一格式时更新该记录。 |
+| [`reading_progress`](../backend/migrations/005_reading_progress.sql) 阅读进度 | `job_id CHAR(36)` 主外键，`chapter_order`、`paragraph_order` 为 `INT UNSIGNED`，`language VARCHAR(4)`，前四列无默认值。`version INT UNSIGNED` 默认 1，`updated_at DATETIME(6)` 默认当前时间，更新时自动刷新。 | API 首次保存时创建，按任务归属隔离，每次保存版本加 1。永久删除任务或注销账号时随任务级联删除。 |
+| [`worker_heartbeats`](../backend/migrations/006_worker_heartbeats.sql) 进程心跳 | `worker_id CHAR(36)` 主键，`translation_mode VARCHAR(16)`、`state VARCHAR(12)`，前三列无默认值。`started_at`、`last_seen_at` 为 `DATETIME(6)`，默认当前时间。`last_run_ms BIGINT UNSIGNED` 可空，默认 `NULL`。 | 数据库 Worker 启动时生成进程 UUID，定时及状态变化时更新。本轮进程首次处理完任务前没有上次耗时。不关联读者或任务。 |
 | `schema_migrations` 迁移记录 | `name VARCHAR(128)` 主键，`checksum CHAR(64)`，`applied_at DATETIME(6)` 默认当前时间。三列均不可空。 | 迁移入口在每个编号 SQL 全部执行后登记文件名及 SHA-256，再次执行时核对摘要。 |
 
 原书允许上传 20 MiB 的 TXT。为支持超过 16 MiB 的单段，原译文字段使用 `LONGTEXT`。业务表与列的默认值和注释见[首版迁移](../backend/migrations/001_initial.sql)、[账号找回迁移](../backend/migrations/002_account_recovery.sql)和[个人资料迁移](../backend/migrations/003_account_profiles.sql)。数据库连接按 UTC 写入，创建时间默认当前时间，任务更新时间随更新自动写入。
@@ -244,6 +287,7 @@ erDiagram
 | 用途 | 约束或索引 |
 | --- | --- |
 | 账号与文件唯一性 | `users(username)`、`job_uploads(source_storage_key)`、`job_artifacts(storage_key)` 均唯一。 |
+| 进度与进程心跳 | `reading_progress(job_id)` 唯一，保存时通过章段唯一索引校验位置。`worker_heartbeats(last_seen_at)` 用于筛选和清理过期心跳。 |
 | 上传只能创建一次任务 | `translation_jobs(upload_id)` 唯一。任务以 `(upload_id, user_id)` 引用 `job_uploads(id, user_id)` 的唯一索引，确保上传和任务归同一账号。 |
 | 上传清理 | 按 `job_uploads(expires_at)` 查找到期记录，检查是否有关联任务。 |
 | 章段顺序与重复写入 | `UNIQUE(job_id, chapter_order)` 和 `UNIQUE(chapter_id, paragraph_order)`。读取时按两级序号排序。 |
@@ -273,6 +317,24 @@ erDiagram
 
 注销时锁定当前账号并核对密码，在同一事务中移除个人资料、安全问题摘要、会话、上传和任务及其章段与成品记录。事务提交后清理原书文件及本人各任务的成品目录。进程中断或磁盘异常遗留的文件由已有的停写巡检清理。
 
+### 邮箱验证与账号找回
+
+- 注册页先校验必填邮箱，依次调用 `/auth/register` 和 `/auth/login`，再用当前会话申请并确认邮箱绑定。邮箱不写入注册请求。创建账号与绑定分两次提交，绑定失败时可在原账号上重试。账号管理按 `/auth/me/email` 返回的状态选择改密方式，邮箱改密和登录页找回共用 `/auth/email/reset-password`。
+- `007_account_email.sql` 仅增加表。已有账号默认未绑定，继续按安全问题找回。绑定后，原 `POST /auth/reset-password` 与 `POST /auth/me/password` 返回 `400 RECOVERY_FAILED`，即使邮件开关关闭也不能绕过验证。解绑后可重新使用安全问题。注册、登录、资料、会话响应保持原字段。
+- 用 `email-validator` 校验单个地址，移除首尾空白，域名转换为 ASCII，不允许显示名或国际化邮箱本地部分。按完整地址小写判重，不合并点号或加号别名。找回时仅投递到数据库内已验证的原地址。
+- 申请和确认绑定变更时都需当前会话及密码。`action` 为 `bind`、`change` 或 `unbind`。绑定和换绑传目标 `email`，解绑省略。原邮箱由服务端确定。确认时 `code` 填目标邮箱验证码，解绑时填原邮箱验证码。仅换绑同时要求 `old_code`。变更后通知原邮箱。
+- 用途为 `bind`、`change_old`、`change_new`、`unbind` 和 `reset_password`。验证码是 6 位数字字符串，有效期 10 分钟。按账号、用途、实际地址及验证码计算 HMAC-SHA256。重发覆盖同用途记录，错误 5 次后失效。锁定账号后校验，失败次数保留，成功后随业务写入一起消费。邮件重置后所有会话失效并发送通知。
+- 每个邮箱 60 秒内最多 1 封，每小时 5 封，每天 15 封。每个来源 IP 每小时 20 封。按申请的地址数占用额度，换绑占两封。公开申请使用 FastAPI 后台任务，先返回空响应，未知地址或超限时不投递。来源取 ASGI 客户端地址，反向代理未传递可信客户端地址时可能共享额度。
+- `MAIL_MODE` 默认 `disabled`。仅在隔离测试使用 `fixture`，邮件保留在当前进程内，不向浏览器公开验证码。详见[后端联调说明](../backend/README.md#模拟邮件联调)。
+- `smtp` 模式使用[个人 163 邮箱配置](../backend/README.md#163-邮箱投递)。API 在数据库事务提交后通过 `smtp.163.com:465` 建立独立 TLS 连接，核验证书与主机名。使用完整发件地址和客户端授权码认证，发送 UTF-8 纯文本邮件。`SMTP_TIMEOUT_SECONDS` 限制每次套接字操作，默认 10 秒，范围 1–30 秒。
+- 绑定类验证码同步投递，任一封失败时撤销本批匹配的凭据，保留频率限制。已登录的申请方收到 `503 MAIL_DELIVERY_FAILED`。公开找回仍统一返回 `202`，投递失败时撤销对应重置码。密码重置及邮箱变更通知在响应后发送，投递失败不影响已完成的操作。后台任务仅在当前 API 进程运行，不持久化、不自动重发。
+
+向 `POST /api/v1/auth/me/email/code` 发送以下 JSON 申请绑定，确认时在相同字段上增加 `code` 并提交至 `PUT /api/v1/auth/me/email`。
+
+```json
+{"action":"bind","email":"reader@example.com","password":"Example123"}
+```
+
 ### 会话与授权
 
 - 登录成功后返回 `pl_session` Cookie，生产环境设置 `HttpOnly`、`Secure`、`SameSite=Lax` 和 `Path=/`。Cookie 保存随机会话令牌，数据库仅保存令牌的 SHA-256 摘要。密码字段保存 Argon2id 哈希。
@@ -289,21 +351,45 @@ erDiagram
 | `PUT /auth/me/profile` | 当前会话，JSON `nickname`、`bio`。 | `200`，返回更新后的用户信息。两个字段去除首尾空白，可传空串清除。 |
 | `POST /auth/me/password` | 当前会话，JSON `answers`、`new_password`。 | `204`，撤销全部会话并清除当前 Cookie。与找回密码共用失败次数和冷却时间。 |
 | `DELETE /auth/me` | 当前会话，JSON `password`。 | `204`，永久删除本人账号并清除 Cookie。密码错误返回 `400 INVALID_CURRENT_PASSWORD`。 |
+| `GET /auth/me/email` | 当前会话。 | `200`，例如 `{"enabled":true,"masked_email":"r***@example.com"}`。未绑定时地址为 `null`。 |
+| `POST /auth/me/email/code` | 当前会话，JSON `action`、`password` 和按操作提供的 `email`。 | `202` 空响应。 |
+| `PUT /auth/me/email` | 当前会话，申请字段加 `code`，换绑还需 `old_code`。 | `204`，更新绑定关系。 |
+| `POST /auth/email/reset-password/code` | JSON `email`。 | `202`，向已绑定地址发送重置验证码。 |
+| `POST /auth/email/reset-password` | JSON `email`、`code`、`new_password`。 | `204`，撤销全部会话。 |
+| `POST /auth/email/username` | JSON `email`。 | `202`，仅在邮件中返回原用户名。 |
 | `POST /auth/logout` | 当前会话 Cookie。 | `204`，撤销当前会话并清除 Cookie。 |
 | `GET /auth/me` | 当前会话 Cookie。 | `200`，`{user_id, username, nickname, bio}`。用于页面恢复登录状态。 |
 | `POST /job-uploads` | `multipart/form-data`，字段为 `file`。 | `201`，`{upload_id, original_filename, input_format, expires_at}`。 |
 | `POST /jobs` | JSON `upload_id`、`source_lang=en`、`target_lang=zh`。 | 首次返回 `202` 和 `pending`。重复确认同一上传，或同账号、同格式、同语言方向的有效上传命中原文件 SHA-256 时，返回 `200` 和原任务的当前状态。两者均返回 `{job_id, status}`。 |
-| `GET /jobs` | 可选 `cursor`、`limit`。 | `200`，`{items, next_cursor}`。每项含 `job_id`、`display_title`、`source_lang`、`target_lang`、`created_at` 和 `status`。 |
+| `GET /jobs` | 可选 `cursor`、`limit`。 | `200`，`{items, next_cursor, total}`。每项含 `job_id`、`display_title`、`source_lang`、`target_lang`、`created_at` 和 `status`。 |
 | `GET /jobs/{job_id}` | 路径中的任务 ID。 | `200`，任务详情、阶段、段落进度、失败信息和可下载格式。 |
 | `DELETE /jobs/{job_id}` | 当前会话，无请求体。 | 任一状态均可删除。成功返回 `204` 空响应。未登录返回 `401`，不存在、已删除或属于其他账号均返回 `404 JOB_NOT_FOUND`。事务内移除该任务、章段、成品登记和关联上传，提交后清理文件。运行中的 Worker 后续写入失去租约，已发出的翻译请求可能仍消耗额度。 |
 | `GET /jobs/{job_id}/preview` | 可选 `chapter_order`、`page`、`page_size`。 | `200`，`{chapters, chapter_order, page, page_size, total_paragraphs, paragraphs}`。 |
+| `GET /jobs/{job_id}/reading-progress` | 当前会话，任务须成功。 | `200`，首次阅读为 `null`，已有记录时返回 `{chapter_order, paragraph_order, language, version, updated_at}`。 |
+| `PUT /jobs/{job_id}/reading-progress` | JSON `chapter_order`、`paragraph_order`、`language`、`version`。 | `200`，返回保存后的位置、新版本和服务器时间。 |
+| `GET /admin/monitor` | 管理员请求头 `Authorization: Bearer <MONITOR_TOKEN>`。 | `200`，返回 `{sampled_at, workers, queue, failures, upload_bytes, artifact_bytes}`，响应禁止缓存。 |
 | `POST /jobs/{job_id}/retry` | 路径中的原任务 ID。 | `202`，`{job_id, status}`，沿用原任务 ID。 |
 | `GET /jobs/{job_id}/download` | 必填查询参数 `format`，取 `epub` 或 `pdf`。 | `200`，文件流，设置对应的 `Content-Type` 和 `Content-Disposition: attachment`。 |
 
 - 文件预检用 HTTP 错误返回原因，页面在文件选择区直接显示。未使用的上传超过 `expires_at` 后，页面提示重新检查或选择文件。`POST /jobs` 只引用已检查的上传。 [FastAPI 表单与文件](https://fastapi.tiangolo.com/tutorial/request-forms-and-files/)
 - 历史按 `created_at DESC, id DESC` 返回，默认每页 20 条，`limit` 最大 100。`cursor` 为服务端生成的分页标记，包含上一页末项的排序信息。末页返回 `next_cursor: null`。
+- `total` 是当前账号的任务总数，包含所有状态，按本次查询时的记录统计，不受 `cursor` 和 `limit` 影响。没有任务时返回整数 `0`。删除任务后，下一次查询的总数不再包含该任务。
 - 预览默认选择第一章，从第 1 页开始。`page_size` 默认 50、最大 100，`total_paragraphs` 为当前章段数。`chapters` 每项含 `chapter_order` 和 `title`，`paragraphs` 每项含 `paragraph_order`、`source_text` 和 `target_text`。
 - 任务成功前，预览和下载返回 `409 JOB_NOT_READY`。下载的媒体类型分别为 `application/epub+zip` 和 `application/pdf`。浏览器只访问受保护的下载接口，接口响应不包含内部存储路径。
+
+### 阅读进度同步
+
+仅本人已完成的任务可读写进度。章序与章内段序从 1 开始，语言模式为 `both`、`en` 或 `zh`。前端按段序定位到对应页，页内按段落锚点恢复。首次打开时优先使用服务端进度，尚无记录时可将旧浏览器页码换算为该页首段。服务暂不可用时使用本地记录，提示同步状态。
+
+首次写入使用 `version=0`。后续提交使用上次返回的版本。API 锁定任务，校验账号、成功状态、版本及段落归属后写入。两台设备基于同一版本提交时只接受一次。版本冲突后旧页面停止上传，重新打开时读取新位置。滚动停止 400 毫秒后记录当前段落，快速操作时串行提交并合并尚未发送的变更。
+
+### 管理员监控
+
+API 仅验证独立的 `MONITOR_TOKEN`，普通会话和查询参数不授予监控权限。管理员命令行通过本机接口访问同一份数据。监控查询使用可重复读事务和 MySQL 的 UTC 时钟。
+
+- `workers` 仅列出最近 24 小时上报的进程。每个数据库 Worker 独立上报实际翻译模式、进程状态和上次处理任务的耗时。正常状态为 `idle` 或 `busy`，轮询异常为 `error`，正常退出为 `stopped`。每 10 秒或状态变化时上报，未正常退出且超过 30 秒没有心跳时显示 `offline`。每个进程启动时和运行期间每小时最多清理 1000 条超过 24 小时的旧记录。
+- `queue` 按当前保留的任务统计排队、运行、成功、失败和可重试数量，另列运行阶段、过期租约数及最久等待秒数。等待从最近一次进入排队状态的时间算起，空队列返回 `null`。监控不会认领或恢复任务。
+- `failures` 按错误码汇总当前失败任务。`upload_bytes` 包含尚未建任务的有效上传和待清理的过期记录，`artifact_bytes` 统计已登记成品。两者均按数据库登记量计算，不含临时文件或未登记文件。
 
 ### 任务详情示例
 
@@ -343,6 +429,14 @@ erDiagram
 | 任务不存在或不归当前账号 | `404` | `JOB_NOT_FOUND`。 |
 | 上传不可用、未使用且已到期，或不归当前账号 | `404` | `UPLOAD_NOT_FOUND`。提示重新选择文件。 |
 | 预览章节不存在 | `404` | `CHAPTER_NOT_FOUND`。 |
+| 阅读位置无对应章段 | `422` | `READING_POSITION_INVALID`。 |
+| 其他设备已保存进度 | `409` | `READING_PROGRESS_CONFLICT`。重新打开并读取最新位置。 |
+| 监控未启用或令牌无效 | `404` 或 `401` | `MONITOR_DISABLED` 或 `MONITOR_UNAUTHORIZED`。 |
+| 绑定、换绑或解绑验证码发送失败 | `503` | `MAIL_DELIVERY_FAILED`，等待发送间隔后重新申请。 |
+| 邮件功能关闭 | `503` | `MAIL_DISABLED`，状态查询仍可用。 |
+| 验证码错误、过期、已使用或对应账号不存在 | `400` | `EMAIL_VERIFICATION_FAILED`。 |
+| 账号绑定状态不符或目标地址已被绑定 | `409` | `EMAIL_BINDING_CONFLICT`。 |
+| 绑定操作发送过于频繁 | `429` | `EMAIL_RATE_LIMITED`，稍后重试。 |
 | 用户名已注册 | `409` | `USERNAME_TAKEN`。 |
 | 注册用户名或密码不符合规则 | `422` | `INVALID_USERNAME` 或 `INVALID_PASSWORD`。注册页在对应字段旁显示提示。 |
 | 任务未成功或无法重试 | `409` | `JOB_NOT_READY` 或 `JOB_NOT_RETRYABLE`。前端可刷新详情。 |
@@ -355,7 +449,12 @@ erDiagram
 | 成品已登记但存储暂不可读 | `503` | `ARTIFACT_UNAVAILABLE`。记录缺失或读失败，页面提示稍后再试。 |
 | 完整解析后发现正文为空或结构无法读取 | `failed`，不可重试 | `EMPTY_BOOK` 或 `INVALID_SOURCE_FILE`。提示更换文件。 |
 | 翻译超时、限流或暂时不可用 | `failed`，可重试 | `TRANSLATION_TIMEOUT`、`TRANSLATION_RATE_LIMITED` 或 `TRANSLATION_UNAVAILABLE`。服务端先做有限次尝试，再允许从原任务续跑。 |
+| 翻译鉴权失败 | `failed`，修复后可重试 | `TRANSLATION_AUTH_FAILED`。请管理员检查密钥与权限并更新 Worker。 |
+| 翻译额度用尽 | `failed`，额度恢复后可重试 | `TRANSLATION_QUOTA_EXCEEDED`。等待可用额度恢复。 |
+| 离线词典缺少译文 | `failed`，调整后可重试 | `FIXTURE_TRANSLATION_MISSING`。请管理员补充离线词典或切换翻译模式。 |
 | 成品生成失败或 Worker 中断 | `failed`，可重试 | `EXPORT_FAILED` 或 `WORKER_INTERRUPTED`。从已保存的段落和成品恢复。 |
+
+任务详情中的 `error.retryable` 表示允许用户手动续跑原任务。鉴权、额度和离线词典问题会直接结束当前执行，Worker 不会自动重新提交。用户根据提示等待条件恢复后再重试，可复用原任务已经保存的段落。
 
 ## 联调与验收
 
@@ -367,6 +466,7 @@ erDiagram
 | 浏览器关闭后重新打开 | 原任务继续处理，重新打开可按原 ID 查询进度。 |
 | 双账号和跨设备 | 同账号在另一台设备找到原任务。其他账号请求详情、预览、重试和下载时返回 `404`。 |
 | 翻译批次超时 | 已完成段落保留，重试只补缺失译文，前后顺序一致。 |
+| 翻译期间删除任务 | 在同一段的第一批送译期间或限流等待期间删除任务，后续批次和自动重试均停止，原任务返回 `404`。已发出的请求仍可能消耗额度。 |
 | EPUB 已生成而 PDF 失败 | 失败时下载格式为空。重试复用原任务、译文与 EPUB。补齐 PDF 后开放两个下载入口。 |
 | Worker 中断与重复重试 | 旧租约到期后任务可重试，旧执行实例无法登记结果。并发重复请求只会重新排队一次。 |
 | 两种成品实测 | EPUB 目录能跳转。PDF 在部署环境中正确渲染中文，长段落跨页后保持原译文顺序。 |

@@ -25,6 +25,8 @@ from api.schemas.jobs import (
     JobListResponse,
     JobSummary,
     PreviewResponse,
+    ReadingPosition,
+    ReadingProgress,
     RetryResponse,
 )
 
@@ -35,7 +37,10 @@ FAILURE_MESSAGES: dict[str, str] = {
     "EMPTY_BOOK": "正文为空，请更换包含正文的文件。",
     "INVALID_SOURCE_FILE": "文件结构无法读取，请更换文件。",
     "TRANSLATION_TIMEOUT": "翻译超时，可以重试。",
-    "TRANSLATION_RATE_LIMITED": "翻译服务限流，可以重试。",
+    "TRANSLATION_AUTH_FAILED": "翻译服务鉴权失败，请联系管理员检查密钥，修复后再重试。",
+    "TRANSLATION_QUOTA_EXCEEDED": "翻译额度已用尽，请在额度恢复后重试。",
+    "FIXTURE_TRANSLATION_MISSING": "离线词典缺少译文，请联系管理员补充词典或切换翻译模式后重试。",
+    "TRANSLATION_RATE_LIMITED": "翻译服务正在限流，请稍后重试。",
     "TRANSLATION_UNAVAILABLE": "翻译服务暂不可用，可以重试。",
     "EXPORT_FAILED": "成品生成失败，可以重试。",
     "WORKER_INTERRUPTED": "处理中断，可以重试。",
@@ -99,8 +104,8 @@ def list_jobs(
     user: UserRecord,
     repos: Repositories,
 ) -> JobListResponse:
-    """按创建时间倒序返回当前账号的任务列表。"""
-    records, next_cursor = repos.jobs.list(user.id, cursor, limit)
+    """按创建时间倒序返回当前账号的任务列表和分页前的总数。"""
+    records, next_cursor, total = repos.jobs.list(user.id, cursor, limit)
     items = [
         JobSummary(
             job_id=job.id,
@@ -112,7 +117,7 @@ def list_jobs(
         )
         for job in records
     ]
-    return JobListResponse(items=items, next_cursor=next_cursor)
+    return JobListResponse(items=items, next_cursor=next_cursor, total=total)
 
 
 def _to_detail(job: JobRecord) -> JobDetail:
@@ -171,6 +176,20 @@ def get_preview(
         raise ApiError(409, ErrorCode.JOB_NOT_READY, "任务尚未完成，暂无法预览。")
 
     return repos.jobs.preview(job_id, user.id, chapter_order, page, page_size)
+
+
+def reading_progress(
+    job_id: str, user: UserRecord, repos: Repositories
+) -> ReadingProgress | None:
+    """仅返回当前账号已完成任务的阅读位置。"""
+    return repos.jobs.reading_progress(job_id, user.id)
+
+
+def save_progress(
+    job_id: str, position: ReadingPosition, user: UserRecord, repos: Repositories
+) -> ReadingProgress:
+    """在同一事务中检查任务、段落和版本，避免设备间相互覆盖。"""
+    return repos.jobs.save_progress(job_id, user.id, position)
 
 
 def delete_job(job_id: str, user: UserRecord, repos: Repositories) -> None:

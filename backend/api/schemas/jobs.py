@@ -5,7 +5,9 @@
 
 """任务接口的请求与响应模型。"""
 
-from pydantic import BaseModel
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from api.schemas.common import (
     DownloadFormat,
@@ -43,10 +45,11 @@ class JobSummary(BaseModel):
 
 
 class JobListResponse(BaseModel):
-    """个人历史分页响应。"""
+    """个人历史分页响应，total 统计当前账号所有状态的任务。"""
 
     items: list[JobSummary]
     next_cursor: str | None
+    total: int
 
 
 class JobError(BaseModel):
@@ -98,6 +101,22 @@ class PreviewResponse(BaseModel):
     page_size: int
     total_paragraphs: int
     paragraphs: list[ParagraphItem]
+
+
+class ReadingPosition(BaseModel):
+    """使用章序和段序定位，版本 0 表示从未保存。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    chapter_order: int = Field(ge=1, le=4294967295)
+    paragraph_order: int = Field(ge=1, le=4294967295)
+    language: Literal["both", "en", "zh"]
+    version: int = Field(ge=0, le=4294967295)
+
+
+class ReadingProgress(ReadingPosition):
+    """服务端保存的阅读位置，时间由服务端产生。"""
+
+    updated_at: UtcDatetime
 
 
 class RetryResponse(BaseModel):
