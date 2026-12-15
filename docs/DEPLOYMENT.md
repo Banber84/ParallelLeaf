@@ -106,7 +106,7 @@ docker load -i images.tar
 docker compose up -d --no-build --wait --wait-timeout 180
 ```
 
-## 测试环境部署
+## 测试环境自动部署
 
 [Deploy staging 工作流](../.github/workflows/deploy-staging.yml)默认手动运行。等 `develop` 最新提交的推送 CI 通过后，在 GitHub 的 Actions → Deploy staging 中点击“Run workflow”，选择 `develop` 并确认。工作流会核对该提交的 CI 结果。若构建期间 `develop` 有新提交，工作流会跳过服务器更新。请等待新提交通过 CI 后重新运行。
 
