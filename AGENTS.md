@@ -1,6 +1,6 @@
 # ParallelLeaf 仓库协作指南
 
-本指南适用于整个仓库。ParallelLeaf 是面向语言学习者的双语电子书课设项目。正式系统采用 Vue、FastAPI、独立 Python Worker 和 MySQL。当前交互原型位于 `docs/prototype/`，演示使用样书和模拟任务数据。
+本指南适用于整个仓库。ParallelLeaf 是面向语言学习者的双语电子书工具，采用 Vue、FastAPI、独立 Python Worker 和 MySQL。早期交互原型位于 `docs/prototype/`，其中的样书也用于 API 测试。
 
 ## 改动前查阅
 
@@ -13,13 +13,13 @@
 | Git 提交、模型标记和源文件贡献者标记 | [提交说明](docs/CONTRIBUTING.md) |
 | 原型操作、样书和模拟场景 | [交互原型说明](docs/prototype/README.md) |
 
-`docs/DESCRIPTION.md` 保存课程原始题目和早期方案。产品范围或验收变动写入 PRD，同步更新受影响的架构与技术规范。实现细节和接口契约查阅架构详细设计。
+产品范围或验收变动写入 PRD，同步更新受影响的架构与技术规范。实现细节和接口契约查阅架构详细设计。部署和发布步骤见[部署指南](docs/DEPLOYMENT.md)。
 
 ## 实现约定
 
 - 正式工程按 `web/`、`backend/api/`、`backend/worker/` 和 `backend/migrations/` 组织。Vue 组件文件用 `PascalCase`，前端变量和函数用 `camelCase`，组合式函数以 `use` 开头。Python 遵循项目配置和 PEP 8，模块、函数和变量用 `snake_case`，类用 `PascalCase`，常量用 `UPPER_SNAKE_CASE`。
 - Vue 将 HTTP 请求集中在接口模块中。API 以 `/api/v1` 为前缀，请求和响应使用 `snake_case`，用 Pydantic 定义 JSON 模型。业务字段进入前端后按统一规则映射，例如 `job_id` 对应 `jobId`。离开任务页或任务终止时停止轮询，原文和译文按文本渲染。
-- 注册和登录按原始大小写匹配用户名，数据库使用区分大小写的唯一约束。注册字段由服务端校验。历史、详情、预览、重试和下载按当前账号检查归属。邮箱找回密码属于后续开发。
+- 注册和登录按原始大小写匹配用户名，数据库使用区分大小写的唯一约束。注册字段由服务端校验。绑定邮箱后，改密和找回密码须验证邮箱。历史、详情、预览、重试和下载按当前账号检查归属。
 - 选文件时通过 `/api/v1/job-uploads` 预检。按实际格式检查 TXT 编码、PDF 可提取文字和 EPUB 包结构。创建任务时提交通过预检的 `upload_id`，同一上传只创建一条任务。预检错误显示在选文件区域。
 - FastAPI 负责鉴权、受理和查询，独立 Worker 负责整书解析、翻译和生成成品。按架构约定原子认领任务并校验租约，原任务重试时复用已保存的译文和可用成品。预览、EPUB 和 PDF 使用同一份有序原译文，两种成品均可读且已登记后标记 `succeeded`。
 - MySQL 表和字段必须加注释。结构变更附迁移文件或带顺序编号的 SQL，同步更新 ER 图和数据字典，写清字段是否可空、默认值及写入时机。涉及已有数据时验证迁移后的读取和使用。

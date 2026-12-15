@@ -2,7 +2,7 @@
 
 本设计覆盖账号会话、文件预检、后台英译中、双语预览、双格式下载和跨设备找回。Vue 通过同域 `/api/v1` 访问 FastAPI。FastAPI 负责鉴权、文件预检、任务受理和查询，独立 Python Worker 负责正文解析、翻译和生成成品。两者使用同一 MySQL 和私有持久卷。产品范围和验收用例见 [PRD](PRD.md)。
 
-课设环境采用单机部署，Worker 初始一次处理一个任务。MySQL 任务表保存排队状态和处理权。账号使用区分大小写的用户名和密码。上传大小和文件保留期限待确认。
+默认采用[单机 Compose 部署](DEPLOYMENT.md)。每个 Worker 进程一次处理一个任务。MySQL 任务表保存排队状态、认领令牌和租约。用户名区分大小写。
 
 Vue 在浏览器本地保存外观和界面语言偏好，分别使用 `parallelleaf.theme` 和 `parallelleaf.locale`。首次使用默认浅色和简体中文。界面语言只控制页面显示，创建任务仍提交英译中的语言参数。
 
@@ -102,9 +102,9 @@ sequenceDiagram
 | PDF | 检查文件是否可打开及是否需要密码。逐页尝试提取文字，跳过空白、纯页码等内容。可提取有效文字时通过，遍历完所有页且没有可用文字时报告缺少可提取文字。封面或前几页为图片的文件仍需检查后续页面。 | “PDF 未检测到可提取文字，请选择可复制正文的 PDF。”或“PDF 需要密码，请选择可直接打开的版本。” |
 | EPUB | 检查 ZIP 容器、`META-INF/container.xml`、包文档及阅读顺序引用是否可读。 | “EPUB 文件损坏或缺少必要结构，请重新导出后选择。” |
 
-预检限制文件大小、解析时间和解压资源。超时或超过检查预算时返回独立错误，提示重试或选择较小的文件。Worker 在正式解析时核对正文内容和章节顺序。 [Python 编码器](https://docs.python.org/3/library/codecs.html#encodings.utf_8_sig) · [pypdf 文字提取](https://pypdf.readthedocs.io/en/stable/user/extract-text.html)
+默认单文件上限为 20 MiB，预检限时 15 秒，EPUB 展开预算为 64 MiB。超时或超过检查预算时返回独立错误，提示重试或选择较小的文件。Worker 在正式解析时核对正文内容和章节顺序。 [Python 编码器](https://docs.python.org/3/library/codecs.html#encodings.utf_8_sig) · [pypdf 文字提取](https://pypdf.readthedocs.io/en/stable/user/extract-text.html)
 
-预检通过后，FastAPI 保存原书与上传记录并返回 `upload_id`。Vue 此时启用“创建任务”。`POST /jobs` 只提交上传 ID 和语言参数，复用已保存的原书。FastAPI 在同一事务中锁定本人上传记录。已有任务时返回该任务。首次创建时检查有效期，再写入 `pending` 任务。未使用的上传按照部署配置到期，由清理过程用同一记录锁确认没有关联任务，删除上传记录后再清理文件。已关联任务的原书遵循任务的保留规则。
+预检通过后，FastAPI 保存原书与上传记录并返回 `upload_id`。Vue 此时启用“创建任务”。`POST /jobs` 只提交上传 ID 和语言参数，复用已保存的原书。FastAPI 在同一事务中锁定本人上传记录。已有任务时返回该任务。首次使用该上传时先检查有效期。若同一账号已有文件 SHA-256、格式和翻译方向均匹配的任务，则返回原任务，否则写入 `pending` 任务。未使用的上传默认 24 小时后到期。Worker 清理时锁定上传记录，确认没有关联任务后删除记录，再清理文件。已关联任务的原书与成品保留至永久删除任务或注销账号。
 
 ## 任务状态与恢复
 
@@ -280,7 +280,7 @@ erDiagram
 | [`worker_heartbeats`](../backend/migrations/006_worker_heartbeats.sql) 进程心跳 | `worker_id CHAR(36)` 主键，`translation_mode VARCHAR(16)`、`state VARCHAR(12)`，前三列无默认值。`started_at`、`last_seen_at` 为 `DATETIME(6)`，默认当前时间。`last_run_ms BIGINT UNSIGNED` 可空，默认 `NULL`。 | 数据库 Worker 启动时生成进程 UUID，定时及状态变化时更新。本轮进程首次处理完任务前没有上次耗时。不关联读者或任务。 |
 | `schema_migrations` 迁移记录 | `name VARCHAR(128)` 主键，`checksum CHAR(64)`，`applied_at DATETIME(6)` 默认当前时间。三列均不可空。 | 迁移入口在每个编号 SQL 全部执行后登记文件名及 SHA-256，再次执行时核对摘要。 |
 
-原书允许上传 20 MiB 的 TXT。为支持超过 16 MiB 的单段，原译文字段使用 `LONGTEXT`。业务表与列的默认值和注释见[首版迁移](../backend/migrations/001_initial.sql)、[账号找回迁移](../backend/migrations/002_account_recovery.sql)和[个人资料迁移](../backend/migrations/003_account_profiles.sql)。数据库连接按 UTC 写入，创建时间默认当前时间，任务更新时间随更新自动写入。
+为支持超过 16 MiB 的单段，原译文字段使用 `LONGTEXT`。业务表与列的默认值和注释见[按编号执行的数据库迁移](../backend/migrations/)。数据库连接按 UTC 写入，创建时间默认当前时间，任务更新时间随更新自动写入。
 
 ### 约束和索引
 
@@ -311,7 +311,7 @@ erDiagram
 | `username` | 注册时对原始输入做全串匹配，模式为 `[A-Za-z][!-~]{0,63}`。首字母之后允许 ASCII 可见字符（U+0021 至 U+007E），空白字符均触发错误。存储时保留大小写。 | “用户名须以英文字母开头，长度为 1–64 个字符，可使用英文字母、数字和半角符号，不能包含空格。” |
 | `password` | 至少各含一个 `A–Z`、`a–z` 和 `0–9` 范围内的字符。特殊符号可选，按用户输入的原始字符串计算密码哈希。 | “密码需同时包含大写字母、小写字母和数字。” |
 
-注册页在浏览器内核对两次密码输入，匹配后提交用户名和密码。Vue 在提交前提示格式问题，FastAPI 在写入前执行相同校验。已有账号继续使用原用户名登录。登录按原始大小写查询用户名，并使用原始密码验证哈希。注册接口捕获数据库用户名唯一约束冲突，返回 `409 USERNAME_TAKEN`。
+注册页校验邮箱并核对两次密码输入，匹配后提交用户名、密码和三道安全问题的答案。邮箱在登录后单独验证。Vue 在提交前提示格式问题，FastAPI 在写入前执行相同校验。已有账号继续使用原用户名登录。登录按原始大小写查询用户名，并使用原始密码验证哈希。注册接口捕获数据库用户名唯一约束冲突，返回 `409 USERNAME_TAKEN`。
 
 安全问题顺序固定为喜欢的书、想去的虚构地点、喜欢的故事角色。每项答案去除首尾空白后长 1–128 个字符，保留大小写。服务端把有序答案编码为 JSON 数组，使用 Argon2id 随机加盐保存整组摘要。按账号加锁验证，连续五次失败后冷却十五分钟。用户名未知、旧账号未设题、答案错误和冷却中均返回相同错误。重置成功时在同一事务中更新密码、清空失败计数并撤销此账号已有会话。旧账号继续用原密码登录。
 

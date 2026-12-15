@@ -2,6 +2,8 @@
 
 FastAPI 将账号、会话、预检记录和个人任务保存在 MySQL 8.4。独立 Worker 认领任务，按批保存译文、生成并登记 EPUB 和 PDF。API 按当前账号返回进度、双语预览和成品。原书与成品保存在两个进程共用的私有目录。
 
+本页说明如何单独运行后端、联调前端和执行回归测试。整套应用的安装与升级见[单机部署指南](../docs/DEPLOYMENT.md)。仅需生成样书成品时，可直接[从本地文件运行 Worker](#从本地文件运行-worker)。
+
 ## 建库与启动
 
 1. 启动 MySQL 8.4。在新的本机开发环境中，使用数据库管理员执行以下 SQL。将生成的密码写入后端本地配置。
@@ -23,7 +25,7 @@ FastAPI 将账号、会话、预检记录和个人任务保存在 MySQL 8.4。�
 
    API、Worker 和测试脚本都从 `backend/.env` 加载本地配置，进程环境变量优先。仓库根目录的 `.env` 只供 Compose 使用。从仓库根目录运行测试也无需复制部署配置。
 
-3. 在 `backend/` 执行迁移并启动 API。迁移命令会打印已应用或已核对的文件名，版本和摘要保存在 `schema_migrations`。初次在空库执行，之后可在有数据的同一库重复运行。原内存版本的账号与任务只存在于原进程中，本地 Worker 的 `job.json` 仍可使用原命令续跑。
+3. 在 `backend/` 执行迁移并启动 API。迁移命令会打印已应用或已核对的文件名，版本和摘要保存在 `schema_migrations`。初次在空库执行，之后可在有数据的同一库重复运行。迁移进程需要能读取已有原书，以便为旧任务补齐摘要。
 
    ```bash
    uv run --locked python -m migrate
@@ -38,11 +40,11 @@ FastAPI 将账号、会话、预检记录和个人任务保存在 MySQL 8.4。�
 
 5. 打开 [API 调试页面](http://127.0.0.1:8000/docs)，注册并登录，上传[英文 TXT 样书](tests/fixtures/harbor.txt)。将返回的 `upload_id` 提交到 `POST /api/v1/jobs`。首次受理返回 `202`，重复提交返回 `200` 和原任务 ID。任务成功后，用同一会话访问预览和两个下载接口。
 
-升级时先执行 `uv run --locked python -m migrate` 应用尚未执行的编号 SQL，再启动新版 API、Worker 和前端。`005_reading_progress.sql` 和 `006_worker_heartbeats.sql` 分别新增阅读进度表和进程心跳表。已有任务、译文和成品继续可用，旧浏览器的阅读位置在首次打开对应任务时同步。
+升级时先执行 `uv run --locked python -m migrate` 应用尚未执行的编号 SQL，再启动新版 API、Worker 和前端。[迁移脚本](migrations/)依次建立账号、任务、文件摘要、阅读进度、进程心跳和邮箱验证等表。已有任务、译文和成品继续可用，旧浏览器的阅读位置在首次打开对应任务时同步。
 
 ## 163 邮箱投递
 
-先应用 `007_account_email.sql`，本次 SMTP 接入无需追加迁移。登录[网易 163 邮箱](https://mail.163.com/)，在设置中开启 IMAP/SMTP 或 POP3/SMTP 服务，获取客户端授权码。使用专用的个人 `@163.com` 地址。设置步骤可参考[网易邮箱授权码说明](https://consumer.huawei.com/cn/support/content/zh-cn00406699/)。
+确认已应用 `007_account_email.sql`。登录[网易 163 邮箱](https://mail.163.com/)，在设置中开启 IMAP/SMTP 或 POP3/SMTP 服务，获取客户端授权码。使用专用的个人 `@163.com` 地址。设置步骤可参考[网易邮箱授权码说明](https://consumer.huawei.com/cn/support/content/zh-cn00406699/)。
 
 在 `backend/.env` 填写以下配置。用 `openssl rand -hex 32` 生成一次独立的 `EMAIL_CODE_SECRET`，已有密钥可以沿用。`SMTP_PASSWORD` 填客户端授权码，请勿填写网页登录密码。不要把真实配置加入 Git。
 
@@ -62,7 +64,7 @@ uv run --locked python -m api.smtp_mail
 
 需要测试收件时，执行 `uv run --locked python -m api.smtp_mail --send-to-self`。此命令会向发件账号自身发送一封测试邮件。服务器接受后仍需核对收件箱或垃圾邮件。认证失败时检查服务开关、账号和授权码。连接失败时检查本机到 `smtp.163.com:465` 的出站网络、系统时间和可信根证书。
 
-修改配置后重启 API。使用测试账号登录并按[接口约定](../docs/ARCHITECTURE.md#邮箱验证与账号找回)申请绑定，输入真实收件箱内的验证码。绑定后旧安全问题入口停用，关闭发信不会解除绑定。当前页面尚未提供邮箱操作入口，建议先用测试账号联调。
+修改配置后重启 API。用测试账号登录，在“账号管理”中选择“绑定邮箱”，输入当前密码和收件箱中的验证码。换绑时需分别验证原邮箱和新邮箱。绑定后停用安全问题找回，关闭发信不会解除绑定。完整流程见[邮箱接口约定](../docs/ARCHITECTURE.md#邮箱验证与账号找回)。
 
 ## 模拟邮件联调
 
@@ -134,7 +136,7 @@ uv run --locked python -m worker tests/fixtures/harbor.txt \
 uv run --locked python run_tests.py
 ```
 
-每次运行都会更新仓库根目录下的 `_extra/test-reports/api-contract.md`，可作为课程报告的测试材料。失败报告附带 unittest 的断言差异或异常堆栈，命令返回非零退出码。`run_tests.py` 在写入报告和打印到终端前会隐藏数据库密码、DeepL 密钥和校验异常的输入值。需要查看原生逐用例输出时，运行 `uv run --locked python -m unittest discover -s tests -v`。测试使用临时目录保存原书，接口契约见[架构详细设计](../docs/ARCHITECTURE.md)。
+脚本将表格报告写入仓库根目录下的 `_extra/test-reports/api-contract.md`。失败报告附带 unittest 的断言差异或异常堆栈，命令返回非零退出码。`run_tests.py` 在写入报告和打印到终端前会隐藏数据库密码、DeepL 密钥和校验异常的输入值。需要查看原生逐用例输出时，运行 `uv run --locked python -m unittest discover -s tests -v`。测试使用临时目录保存原书，接口契约见[架构详细设计](../docs/ARCHITECTURE.md)。
 
 在 Python 3.12 下实测，12 个请求并发确认同一上传时，1 个返回 `202`，11 个返回 `200`，任务 ID 相同。带 BOM 的 TXT、首张空白页后有文字的 PDF 和样书 EPUB 均成功保存，保存后的字节与输入一致。非法 UTF-8、缺失阅读顺序文件的 EPUB、无文字或需要密码的 PDF 均在上传阶段返回 `422`。超出展开预算、预检超时和模拟登记失败后，临时目录中均没有残留原书。
 
